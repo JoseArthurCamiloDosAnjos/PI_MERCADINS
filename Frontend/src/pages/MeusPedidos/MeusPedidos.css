@@ -1,3 +1,4 @@
+/* */
 
 .meuspedidos-page {
   min-height: 100vh;
@@ -13,6 +14,11 @@
   padding: 1rem 1.8rem;
   background: var(--azul-sidebar);
   border-bottom: 1px solid var(--azul-borda);
+}
+
+.meuspedidos-topbar .mp-detalhe-voltar {
+  margin-bottom: 0;
+  flex-shrink: 0;
 }
 
 .meuspedidos-titulo h1 {

@@ -1,3 +1,4 @@
+//
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '../../services/api'
 import { useToast } from '../../hooks/useToast'
@@ -221,9 +222,10 @@ export default function Mercados() {
     <div className="adm-usuarios">
       <div className="adm-stats-grid">
         {METRICAS.map(({ key, label, filtro, cor }) => (
-          <div
+          <button
+            type="button"
             key={key}
-            className={`adm-stat-card${filtroStatus === filtro ? ' adm-stat-active' : ''}`}
+            className={`adm-stat-card adm-stat-card--clicavel${filtroStatus === filtro ? ' adm-stat-active' : ''}`}
             style={{ borderTopColor: cor }}
             onClick={() => {
               setFiltroStatus(filtro === filtroStatus ? '' : filtro)
@@ -233,7 +235,7 @@ export default function Mercados() {
               <span className="adm-stat-val">{metricas[key]}</span>
               <span className="adm-stat-lbl">{label}</span>
             </div>
-          </div>
+          </button>
         ))}
       </div>
 

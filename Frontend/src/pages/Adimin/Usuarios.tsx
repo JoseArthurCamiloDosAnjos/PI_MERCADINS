@@ -1,3 +1,4 @@
+//
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '../../services/api'
 import { useAuth } from '../../context/AuthContext'
@@ -333,9 +334,10 @@ export default function Usuarios() {
     <div className="adm-usuarios">
       <div className="adm-stats-grid">
         {METRICAS_CONFIG.map(({ key, label, color, filtro }) => (
-          <div
+          <button
+            type="button"
             key={key}
-            className={`adm-stat-card${filtroTipo === (filtro ?? '') ? ' adm-stat-active' : ''}`}
+            className={`adm-stat-card adm-stat-card--clicavel${filtroTipo === (filtro ?? '') ? ' adm-stat-active' : ''}`}
             style={{ borderTopColor: color }}
             onClick={() => {
               setFiltroTipo(filtro === filtroTipo ? '' : (filtro ?? ''))
@@ -346,7 +348,7 @@ export default function Usuarios() {
               <span className="adm-stat-val">{metricas[key]}</span>
               <span className="adm-stat-lbl">{label}</span>
             </div>
-          </div>
+          </button>
         ))}
       </div>
 

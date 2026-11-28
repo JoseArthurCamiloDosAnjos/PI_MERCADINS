@@ -35,6 +35,7 @@ import {
 
 import LogoTopbar from '../../components/LogoTopbar';
 import { useCarrinho, mensagemLimiteQuantidade } from '../../hooks/useCarrinho';
+import placeholderImg from '../../assets/logo2.png';
 
 import { localizacaoCompleta } from '../../utils/localizacao';
 import { estaAberto, parseHorario, proximaAbertura, gruposDaSemana } from '../../utils/horario';
@@ -226,7 +227,7 @@ function ProdutoCardCliente({
         {imagens.length > 0
           ? (
             <>
-              <Imagem src={imagens[imgIdx]} alt={produto.nome} sizes="(max-width: 600px) 50vw, 150px" />
+              <Imagem src={imagens[imgIdx]} alt={produto.nome} sizes="(max-width: 600px) 50vw, 150px" fallback={placeholderImg} />
               {imagens.length > 1 && (
                 <>
                   <button className="vtc-card-seta vtc-card-seta--prev" onClick={(e) => { e.stopPropagation(); slide('prev'); }} onKeyDown={(e) => e.stopPropagation()} aria-label="Imagem anterior">‹</button>
@@ -271,6 +272,7 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
   const shellRef = useRef<HTMLDivElement>(null);
   const [dados, setDados]           = useState<VitrineMercado | null>(null);
   const [carregando, setCarregando] = useState(true);
+  const [erro, setErro]             = useState<string | null>(null);
   const [busca, setBusca]           = useState('');
   const [ordenacao, setOrdenacao]   = useState<'categorias' | 'menor' | 'maior' | 'az'>('categorias');
   const [menuCompartilhar, setMenuCompartilhar] = useState(false);
@@ -325,6 +327,8 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
   }
 
   useEffect(() => {
+    let ativo = true;
+    setErro(null);
     async function carregarDados() {
       try {
         const [mercadoData, categoriasData] = await Promise.all([
@@ -343,6 +347,7 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
           })
         );
 
+        if (!ativo) return;
         setDados({
           id: mercadoData.mercado.id_mercado,
           slug: mercadoData.mercado.slug ?? null,
@@ -374,12 +379,18 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
         });
       } catch (err) {
         console.error('Erro ao carregar vitrine:', err);
-        showToast('erro', 'Erro ao carregar dados da vitrine.');
+        if (ativo) {
+          setErro('Erro ao carregar dados da vitrine.');
+          showToast('erro', 'Erro ao carregar dados da vitrine.');
+        }
       } finally {
-        setCarregando(false);
+        if (ativo) setCarregando(false);
       }
     }
     carregarDados();
+    return () => {
+      ativo = false;
+    };
   }, [mercadoId, showToast]);
 
   useEffect(() => {
@@ -559,11 +570,45 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
     showToast(copiou ? 'sucesso' : 'erro', copiou ? 'Link da loja copiado!' : 'Não foi possível copiar o link.');
   }
 
-  if (carregando || !dados) {
+  if (carregando) {
     return <LoadingOverlay mensagem="Carregando..." />;
   }
+  if (erro || !dados) {
+    // Estilo padrão para tela de erro
+    const paletaAtual = resolverPaleta('classico', undefined, undefined, undefined, undefined, undefined);
+    const estiloPaleta = {
+      '--vt-azul-escuro': paletaAtual.cores.azulEscuro,
+      '--vt-azul-medio': paletaAtual.cores.azulMedio,
+      '--vt-azul-claro': paletaAtual.cores.azulClaro,
+      '--vt-azul-bg': paletaAtual.cores.azulBg,
+      '--vt-azul-card': paletaAtual.cores.azulCard,
+      '--vt-azul-borda': paletaAtual.cores.azulBorda,
+      '--vt-azul-item': paletaAtual.cores.azulItem,
+      '--vt-amarelo': paletaAtual.cores.amarelo,
+      '--vt-amarelo-hover': paletaAtual.cores.amareloHover,
+      '--vt-cor-texto': paletaAtual.cores.corTexto,
+      '--vt-cor-texto-sec': paletaAtual.cores.corTextoSec,
+      '--vt-cor-icones': paletaAtual.cores.corIcones,
+    } as CSSProperties;
+    return (
+      <div className="vtc-shell" style={estiloPaleta} data-tema={tema}>
+        <div className="vtc-erro" role="alert">
+          <p>{erro ?? 'Não foi possível carregar a loja.'}</p>
+          <button type="button" onClick={() => window.location.reload()}>Tentar novamente</button>
+        </div>
+      </div>
+    );
+  }
 
-  const paletaAtual = resolverPaleta(dados.paleta, dados.corBase, dados.corDestaque, dados.corTexto, dados.corTextoSec, dados.corIcones);
+  // Estilo principal (dados garantidos aqui)
+  const paletaAtual = resolverPaleta(
+    dados.paleta,
+    dados.corBase,
+    dados.corDestaque,
+    dados.corTexto,
+    dados.corTextoSec,
+    dados.corIcones
+  );
   const estiloPaleta = {
     '--vt-azul-escuro': paletaAtual.cores.azulEscuro,
     '--vt-azul-medio': paletaAtual.cores.azulMedio,
@@ -625,7 +670,7 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
       {/* ── Banner + Header ───────────────────────────────────────────── */}
       <div className="vtc-banner">
         {dados.banner
-          ? <Imagem src={dados.banner} alt="" className="vtc-banner-img" thumb={false} />
+          ? <Imagem src={dados.banner} alt="" className="vtc-banner-img" thumb={false} fallback={placeholderImg} />
           : <div className="vtc-banner-fallback" />
         }
       </div>
@@ -634,7 +679,7 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
         <div className="vtc-header-identity">
           <div className="vtc-logo">
             {dados.logo
-              ? <Imagem src={dados.logo} alt={dados.nome} className="vtc-logo-img" sizes="76px" />
+              ? <Imagem src={dados.logo} alt={dados.nome} className="vtc-logo-img" sizes="76px" fallback={placeholderImg} />
               : <div className="vtc-logo-placeholder"><IconStore size={26} /></div>
             }
           </div>

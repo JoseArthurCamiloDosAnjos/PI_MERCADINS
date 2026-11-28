@@ -767,6 +767,64 @@
 .vtc-sugestao strong { color: var(--vt-amarelo); font-weight: 800; }
 .vtc-sugestao:hover { transform: translateY(-1px); background: var(--vt-azul-item); }
 
+/* ─── Erro ao carregar loja ───────────────────────────────────────────────── */
+.vtc-erro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  max-width: 460px;
+  margin: 0 auto;
+  text-align: center;
+  padding: 2rem;
+  gap: 16px;
+  font-family: var(--vt-font);
+  animation: vtcFadeUp 0.25s var(--transicao-curva) both;
+}
+.vtc-erro p {
+  color: var(--vt-cor-texto-sec);
+  font-size: 15px;
+  line-height: 1.55;
+  font-weight: 500;
+  margin: 0;
+}
+.vtc-erro button {
+  padding: 12px 28px;
+  font-size: 14px;
+  font-weight: 700;
+  font-family: var(--vt-font);
+  background: var(--vt-amarelo);
+  color: var(--vt-azul-escuro);
+  border: none;
+  border-radius: var(--vt-radius-full);
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  transition: transform var(--transicao-rapida) var(--transicao-curva),
+              background var(--transicao-rapida) var(--transicao-curva),
+              box-shadow var(--transicao-rapida) var(--transicao-curva);
+}
+.vtc-erro button:hover {
+  transform: translateY(-1px);
+  background: var(--vt-amarelo-hover);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
+}
+.vtc-erro button:focus-visible {
+  outline: 3px solid var(--vt-amarelo);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vtc-erro {
+    animation: none;
+  }
+  .vtc-erro button {
+    transition: none;
+  }
+  .vtc-erro button:hover {
+    transform: none;
+  }
+}
+
 /* ─── Modal de produto ───────────────────────────────────────────────────── */
 .vtc-modal-overlay {
   position: fixed;

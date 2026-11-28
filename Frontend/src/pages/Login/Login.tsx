@@ -20,6 +20,7 @@ export default function Login() {
   const [showSenha, setShowSenha] = useState(false);
   const [showEsqueciModal, setShowEsqueciModal] = useState(false);
   const [carregando, setCarregando] = useState(false);
+  const [erros, setErros] = useState({ email: "", senha: "" });
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
     const { name, value } = e.target;
@@ -35,10 +36,12 @@ export default function Login() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.email || !form.senha) {
-      showToast("erro", "Preencha email e senha.");
-      return;
-    }
+    setErros({ email: "", senha: "" });
+    let valido = true;
+    if (!form.email) { setErros(e => ({ ...e, email: "E-mail é obrigatório" })); valido = false; }
+    if (!form.senha) { setErros(e => ({ ...e, senha: "Senha é obrigatória" })); valido = false; }
+    if (!valido) return;
+
     setCarregando(true);
     try {
       const { usuario, is_admin_login } = await login(form.email, form.senha);
@@ -120,7 +123,10 @@ export default function Login() {
                 value={form.email}
                 onChange={handleChange}
                 required
+                aria-invalid={!!erros.email}
+                aria-describedby={erros.email ? "email-error" : undefined}
               />
+              {erros.email && <span id="email-error" className="field-error" role="alert">{erros.email}</span>}
               <span className="field-icon-login">
                 <svg
                   width="17"
@@ -149,7 +155,10 @@ export default function Login() {
                 value={form.senha}
                 onChange={handleChange}
                 required
+                aria-invalid={!!erros.senha}
+                aria-describedby={erros.senha ? "senha-error" : undefined}
               />
+              {erros.senha && <span id="senha-error" className="field-error" role="alert">{erros.senha}</span>}
               <span className="field-icon-login">
                 <svg
                   width="17"

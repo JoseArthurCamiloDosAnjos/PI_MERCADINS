@@ -153,6 +153,7 @@ export default function Mercadins() {
   const [totalMercados, setTotalMercados] = useState(0);
   const [totalPedidos, setTotalPedidos] = useState(0);
   const [carregando, setCarregando] = useState(true);
+  const [statsCarregadas, setStatsCarregadas] = useState(false);
   const [busca, setBusca] = useState("");
   const [local, setLocal] = useState("");
   const [categoria, setCategoria] = useState("Todos");
@@ -221,10 +222,18 @@ export default function Mercadins() {
       .then((data) => {
         if (!ativo) return;
         setStores(data.mercados ?? []);
-        setTotalMercados(data.stats?.totalMercados ?? 0);
-        setTotalPedidos(data.stats?.totalPedidos ?? 0);
+        // Só atualiza métricas se vieram dados válidos (não zero)
+        if ((data.stats?.totalMercados ?? 0) > 0) {
+          setTotalMercados(data.stats?.totalMercados ?? 0);
+        }
+        if ((data.stats?.totalPedidos ?? 0) > 0) {
+          setTotalPedidos(data.stats?.totalPedidos ?? 0);
+        }
+        setStatsCarregadas(true);
       })
-      .catch(() => {})
+      .catch(() => {
+        setStatsCarregadas(true);
+      })
       .finally(() => {
         if (ativo) setCarregando(false);
       });
@@ -582,7 +591,18 @@ const lojasFiltradas = useMemo(() => {
                 }}
                 placeholder="Buscar mercados e produtos"
                 aria-label="Buscar mercados e produtos"
+                aria-busy={buscandoProdutos}
               />
+              {buscandoProdutos && (
+                <span className="search-loading" aria-label="Buscando produtos" aria-live="polite">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                    <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1">
+                      <animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite" />
+                    </path>
+                  </svg>
+                </span>
+              )}
 
               {dropdownProdutos && (buscandoProdutos || produtosBusca.length > 0) && (
                 <div className="search-dd" role="listbox" aria-label="Sugestões de produtos">
@@ -743,20 +763,28 @@ const lojasFiltradas = useMemo(() => {
             </aside>
           </div>
 
-          <div className="stats">
-            <Stat
-              value={totalMercados.toLocaleString("pt-BR")}
-              label="mercados parceiros"
-            />
-            <Stat
-              value={totalPedidos.toLocaleString("pt-BR")}
-              label="pedidos entregues"
-            />
-            <Stat
-              value={formatrarNota(notaMedia)}
-              label="avaliação média"
-            />
-          </div>
+          {statsCarregadas && (totalMercados > 0 || totalPedidos > 0 || notaMedia > 0) && (
+            <div className="stats">
+              {totalMercados > 0 && (
+                <Stat
+                  value={totalMercados.toLocaleString("pt-BR")}
+                  label="mercados parceiros"
+                />
+              )}
+              {totalPedidos > 0 && (
+                <Stat
+                  value={totalPedidos.toLocaleString("pt-BR")}
+                  label="pedidos entregues"
+                />
+              )}
+              {notaMedia > 0 && (
+                <Stat
+                  value={formatrarNota(notaMedia)}
+                  label="avaliação média"
+                />
+              )}
+            </div>
+          )}
         </div>
       </section>
 

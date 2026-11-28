@@ -15,6 +15,11 @@
   border-bottom: 1px solid var(--azul-borda);
 }
 
+.meuspedidos-topbar .mp-detalhe-voltar {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
 .meuspedidos-titulo h1 {
   margin: 0;
   font-size: 16px;

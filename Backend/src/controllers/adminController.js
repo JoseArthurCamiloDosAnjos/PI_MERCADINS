@@ -162,9 +162,20 @@ async function listarUsuarios(req, res) {
         AND (${statusFiltro}::text = '' OR COALESCE(u.status, 'ativo') = ${statusFiltro})
     `
 
-    const [contTotal]  = await sql`SELECT COUNT(*)::int AS total FROM usuarios`
-    const [contAdmin]  = await sql`SELECT COUNT(*)::int AS total FROM usuarios WHERE is_admin = TRUE`
-    const [contVend]   = await sql`SELECT COUNT(*)::int AS total FROM usuarios WHERE id_usuario IN (SELECT id_usuario FROM usuarios_mercados WHERE papel IN ('dono','admin'))`
+    const [contTotal] = await sql`SELECT COUNT(*)::int AS total FROM usuarios`
+    const [contAdmin] = await sql`SELECT COUNT(*)::int AS total FROM usuarios WHERE is_admin = TRUE`
+    const [contVend] = await sql`SELECT COUNT(*)::int AS total FROM usuarios WHERE id_usuario IN (SELECT id_usuario FROM usuarios_mercados WHERE papel IN ('dono','admin'))`
+    const [contClientes] = await sql`
+      SELECT COUNT(*)::int AS total
+      FROM usuarios u
+      WHERE u.is_admin = FALSE
+        AND NOT EXISTS (
+          SELECT 1
+          FROM usuarios_mercados um
+          WHERE um.id_usuario = u.id_usuario
+            AND um.papel IN ('dono', 'admin')
+        )
+    `
 
     res.json({
       usuarios,
@@ -172,7 +183,7 @@ async function listarUsuarios(req, res) {
         total: contTotal.total,
         administradores: contAdmin.total,
         vendedores: contVend.total,
-        clientes: contTotal.total - contVend.total - contAdmin.total,
+        clientes: contClientes.total,
       },
       paginacao: {
         pagina: paginaNum,

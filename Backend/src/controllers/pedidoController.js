@@ -258,6 +258,10 @@ const criarPedido = async (req, res) => {
     return res.status(400).json({ erro: 'Informe os itens do pedido.' });
   }
 
+  if (forma_pagamento != null && !['presencial', 'cartao'].includes(forma_pagamento)) {
+    return res.status(400).json({ erro: 'Forma de pagamento inválida.' });
+  }
+
   for (const item of itens) {
     const idProduto  = Number(item && item.id_produto);
     const quantidade = Number(item && item.quantidade);

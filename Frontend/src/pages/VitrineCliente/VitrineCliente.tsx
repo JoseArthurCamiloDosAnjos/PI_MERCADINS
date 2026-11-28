@@ -328,8 +328,8 @@ export default function VitrineCliente({ mercadoId, slug, onVoltar }: VitrineCli
 
   useEffect(() => {
     let ativo = true;
-    setErro(null);
     async function carregarDados() {
+      setErro(null);
       try {
         const [mercadoData, categoriasData] = await Promise.all([
           api.buscarMercado(mercadoId),

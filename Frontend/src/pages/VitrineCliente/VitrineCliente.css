@@ -767,6 +767,39 @@
 .vtc-sugestao strong { color: var(--vt-amarelo); font-weight: 800; }
 .vtc-sugestao:hover { transform: translateY(-1px); background: var(--vt-azul-item); }
 
+/* ─── Erro ao carregar loja ───────────────────────────────────────────────── */
+.vtc-erro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  text-align: center;
+  padding: 2rem;
+  gap: 16px;
+}
+.vtc-erro p {
+  color: var(--vt-cinza);
+  font-size: 15px;
+  margin: 0;
+}
+.vtc-erro button {
+  padding: 12px 28px;
+  font-size: 14px;
+  font-weight: 700;
+  font-family: inherit;
+  background: var(--vt-amarelo);
+  color: var(--vt-azul-escuro);
+  border: none;
+  border-radius: var(--vt-radius-full);
+  cursor: pointer;
+  transition: transform 0.15s, background 0.15s;
+}
+.vtc-erro button:hover {
+  transform: scale(1.05);
+  background: var(--vt-amarelo-hover);
+}
+
 /* ─── Modal de produto ───────────────────────────────────────────────────── */
 .vtc-modal-overlay {
   position: fixed;

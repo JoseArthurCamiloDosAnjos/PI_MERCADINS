@@ -6,6 +6,7 @@ type ImagemProps = ImgHTMLAttributes<HTMLImageElement> & {
   src: string;
   thumb?: boolean;
   sizes?: string;
+  fallback?: string;
 };
 
 export default function Imagem({
@@ -15,10 +16,12 @@ export default function Imagem({
   onError,
   loading,
   decoding,
+  fallback,
   ...rest
 }: ImagemProps) {
   const [semMiniatura, setSemMiniatura] = useState<string | null>(null);
   const [cacheado, setCacheado] = useState<{ src: string; url: string } | null>(null);
+  const [usandoFallback, setUsandoFallback] = useState(false);
   // Derivado: muda de src automaticamente invalida o hit anterior (sem reset em efeito).
   const urlCacheado = cacheado && cacheado.src === src ? cacheado.url : null;
 
@@ -70,6 +73,13 @@ export default function Imagem({
       objectUrlPara(src)
         .then((url) => {
           if (!url) {
+            if (fallback && !usandoFallback) {
+              setUsandoFallback(true);
+              el.removeAttribute('srcset');
+              el.removeAttribute('sizes');
+              el.src = fallback;
+              return;
+            }
             onError?.(e);
             return;
           }
@@ -78,7 +88,24 @@ export default function Imagem({
           el.removeAttribute('sizes');
           el.src = url;
         })
-        .catch(() => onError?.(e));
+        .catch(() => {
+          if (fallback && !usandoFallback) {
+            setUsandoFallback(true);
+            el.removeAttribute('srcset');
+            el.removeAttribute('sizes');
+            el.src = fallback;
+            return;
+          }
+          onError?.(e);
+        });
+      return;
+    }
+    // Se já tentou cache e falhou, tenta fallback
+    if (fallback && !usandoFallback) {
+      setUsandoFallback(true);
+      el.removeAttribute('srcset');
+      el.removeAttribute('sizes');
+      el.src = fallback;
       return;
     }
     onError?.(e);

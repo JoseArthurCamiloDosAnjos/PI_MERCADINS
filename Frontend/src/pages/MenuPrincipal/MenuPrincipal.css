@@ -266,6 +266,22 @@ button {
   color: #c9d6ef;
 }
 
+.search-loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 8px;
+  color: #f5c518;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .signup {
   padding: 11px 18px;
   border: 0;

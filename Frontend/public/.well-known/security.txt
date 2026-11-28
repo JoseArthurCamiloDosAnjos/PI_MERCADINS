@@ -1,0 +1,7 @@
+Contact: mailto:seguranca@mercadins.com.br
+Contact: https://mercadins.com.br/atendimento
+Expires: 2027-11-28T00:00:00.000Z
+Preferred-Languages: pt-BR, en
+Canonical: https://mercadins.com.br/.well-known/security.txt
+Policy: https://mercadins.com.br/privacidade
+Hiring: https://mercadins.com.br/promocional#planos

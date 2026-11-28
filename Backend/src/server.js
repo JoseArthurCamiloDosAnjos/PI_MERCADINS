@@ -55,6 +55,20 @@ app.use((_req, res, next) => {
   res.setHeader('X-XSS-Protection', '1; mode=block')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  // CSP: permite scripts/estilos do próprio domínio + inline (React) + domínios externos necessários
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://sandbox.asaas.com https://api-sandbox.asaas.com https://cdn.jsdelivr.net",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://api-sandbox.asaas.com https://sandbox.asaas.com https://pi-mercadins.onrender.com https://mercadins.com.br https://www.mercadins.com.br",
+    "frame-src https://sandbox.asaas.com https://api-sandbox.asaas.com",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://sandbox.asaas.com"
+  ].join('; ')
+  res.setHeader('Content-Security-Policy', csp)
   next()
 })
 
@@ -113,6 +127,22 @@ app.use(express.json({ limit: '10mb' }))
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() })
+})
+
+// ── security.txt (RFC 9116) ──────────────────────────────────────────────────
+app.get('/.well-known/security.txt', (_req, res) => {
+  res.type('text/plain').send(
+    'Contact: mailto:seguranca@mercadins.com.br\n' +
+    'Contact: https://mercadins.com.br/atendimento\n' +
+    'Expires: 2027-11-28T00:00:00.000Z\n' +
+    'Preferred-Languages: pt-BR, en\n' +
+    'Canonical: https://mercadins.com.br/.well-known/security.txt\n' +
+    'Policy: https://mercadins.com.br/privacidade\n' +
+    'Hiring: https://mercadins.com.br/promocional#planos\n'
+  )
+})
+app.get('/security.txt', (_req, res) => {
+  res.redirect(301, '/.well-known/security.txt')
 })
 
 // ── DB connection test (sem auth) ────────────────────────────────────────────

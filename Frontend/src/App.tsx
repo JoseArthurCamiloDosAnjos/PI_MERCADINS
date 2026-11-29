@@ -6,6 +6,7 @@ import { api } from './services/api'
 import LoadingOverlay from './components/LoadingOverlay'
 import ControleRotas from './components/ControleRotas'
 import ErrorBoundary from './components/ErrorBoundary'
+import ProtectedRoute from './components/ProtectedRoute'
 import { useCarrinho } from './hooks/useCarrinho'
 import { useToast } from './hooks/useToast'
 import ToastContainer from './components/Toast'
@@ -29,6 +30,7 @@ const Vitrine = lazy(() => import('./pages/Vitrine/Vitrine'))
 const VitrineCliente = lazy(() => import('./pages/VitrineCliente/VitrineCliente'))
 const ProdutoTelaContainer = lazy(() => import('./pages/ProdutoTela/ProdutoTelaContainer'))
 const CartScreen = lazy(() => import('./pages/Carrinho/Cart'))
+const CarrinhoGenerico = lazy(() => import('./pages/Carrinho/CarrinhoGenerico'))
 const MeusPedidos = lazy(() => import('./pages/MeusPedidos/MeusPedidos'))
 const Administrador = lazy(() => import('./pages/Adimin/adiministrador'))
 const MenuPrincipal = lazy(() => import('./pages/MenuPrincipal/MenuPrincipal'))
@@ -50,17 +52,28 @@ function VitrineClienteWrapper() {
 
   useEffect(() => {
     if (!slug) {
-      navigate('/')
+      navigate('/', { replace: true })
       return
     }
+    let mounted = true
     api.buscarMercadoPorSlug(slug)
-      .then(data => setMercadoId(data.mercado.id_mercado))
-      .catch(() => navigate('/'))
-      .finally(() => setCarregando(false))
+      .then(data => {
+        if (mounted) setMercadoId(data.mercado.id_mercado)
+      })
+      .catch(() => {
+        if (mounted) navigate('/', { replace: true })
+      })
+      .finally(() => {
+        if (mounted) setCarregando(false)
+      })
+    return () => { mounted = false }
   }, [slug, navigate])
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
   return <VitrineCliente mercadoId={mercadoId} slug={slug} onVoltar={() => navigate('/')} />
 }
 
@@ -108,8 +121,11 @@ function ProdutoTelaWrapper() {
       .finally(() => setCarregando(false))
   }, [slug, categoriaSlug, produtoSlug, navigate])
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId || !categoriaId || !produtoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId || !categoriaId || !produtoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
 
   return (
     <ProdutoTelaContainer
@@ -333,8 +349,11 @@ function CartWrapper() {
     }
   }
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
 
   return (
     <>
@@ -443,20 +462,21 @@ function Rotas() {
           <Route path="/register"          element={!usuario ? <Register /> : <Navigate to={destino} />} />
           <Route path="/redefinir-senha"   element={<RedefinirSenha />} />
           <Route path="/verificar-email"   element={<VerificarEmail />} />
-          <Route path="/perfil"            element={usuario ? <PerfilUsuario /> : <Navigate to="/auth" />} />
-          <Route path="/favoritos"         element={usuario ? <Favoritos /> : <Navigate to="/auth" />} />
+          <Route path="/perfil"            element={<ProtectedRoute><PerfilUsuario /></ProtectedRoute>} />
+          <Route path="/favoritos"         element={<ProtectedRoute><Favoritos /></ProtectedRoute>} />
           <Route path="/mapa"              element={<Mapa />} />
-          <Route path="/pedidos"           element={usuario ? <MeusPedidos /> : <Navigate to="/auth" />} />
-          <Route path="/pedidos/:pedidoId" element={usuario ? <MeusPedidos /> : <Navigate to="/auth" />} />
-          <Route path="/vendedor"          element={usuario && temMercado ? <PerfilVendedor /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/vendedor/mercado/:mercadoId"         element={usuario && temMercado ? <GerenciamentoMercadoWrapper /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/vendedor/mercado/:mercadoId/vitrine" element={usuario && temMercado ? <VitrineVendedorWrapper /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/registrar-mercado" element={usuario ? <RegistrarMercado /> : <Navigate to="/auth" />} />
+          <Route path="/pedidos"           element={<ProtectedRoute><MeusPedidos /></ProtectedRoute>} />
+          <Route path="/pedidos/:pedidoId" element={<ProtectedRoute><MeusPedidos /></ProtectedRoute>} />
+          <Route path="/vendedor"          element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><PerfilVendedor /></ProtectedRoute>} />
+          <Route path="/vendedor/mercado/:mercadoId"         element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><GerenciamentoMercadoWrapper /></ProtectedRoute>} />
+          <Route path="/vendedor/mercado/:mercadoId/vitrine" element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><VitrineVendedorWrapper /></ProtectedRoute>} />
+          <Route path="/registrar-mercado" element={<ProtectedRoute><RegistrarMercado /></ProtectedRoute>} />
           <Route path="/planos"            element={<SelecionarPlano />} />
+          <Route path="/carrinho"                              element={<CarrinhoGenerico />} />
           <Route path="/:slug"                                    element={<VitrineClienteWrapper />} />
           <Route path="/:slug/carrinho"                           element={<CartWrapper />} />
           <Route path="/:slug/produto/:categoriaSlug/:produtoSlug" element={<ProdutoTelaWrapper />} />
-          <Route path="/admin"             element={usuario?.is_admin ? <Administrador /> : <Navigate to={destino} />} />
+          <Route path="/admin"             element={<ProtectedRoute condition={usuario?.is_admin} fallbackPath="/"><Administrador /></ProtectedRoute>} />
           <Route path="*"                  element={<PaginaNaoEncontrada />} />
         </Routes>
       </div>

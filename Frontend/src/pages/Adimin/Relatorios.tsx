@@ -147,57 +147,78 @@ export default function Relatorios() {
       </div>
 
       <div className="adm-charts-col">
-        <div className="adm-chart-box">
-          <h3>Pedidos por Periodo</h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={dados.pedidosPorPeriodo} layout="vertical">
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
-              <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
-              <YAxis dataKey="mes" type="category" stroke="var(--cinza-texto)" fontSize={12} width={60} />
-              <Tooltip
-                contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
-                labelStyle={{ color: 'var(--branco)' }}
-              />
-              <Bar dataKey="total" fill="#4a7fd4" radius={[0, 4, 4, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {dados.pedidosPorPeriodo.length > 0 ? (
+          <div className="adm-chart-box">
+            <h3>Pedidos por Periodo</h3>
+            <ResponsiveContainer width="100%" height={250}>
+              <BarChart data={dados.pedidosPorPeriodo} layout="vertical">
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
+                <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
+                <YAxis dataKey="mes" type="category" stroke="var(--cinza-texto)" fontSize={12} width={60} />
+                <Tooltip
+                  contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
+                  labelStyle={{ color: 'var(--branco)' }}
+                />
+                <Bar dataKey="total" fill="#4a7fd4" radius={[0, 4, 4, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="adm-chart-box">
+            <h3>Pedidos por Periodo</h3>
+            <p className="adm-empty">Nenhum pedido no período selecionado.</p>
+          </div>
+        )}
 
-        <div className="adm-chart-box">
-          <h3>Mercados por Tipo</h3>
-          <ResponsiveContainer width="100%" height={200}>
-            <BarChart data={dados.mercadosPorTipo} layout="vertical">
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
-              <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
-              <YAxis dataKey="tipo" type="category" stroke="var(--cinza-texto)" fontSize={12} width={80} />
-              <Tooltip
-                contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
-                labelStyle={{ color: 'var(--branco)' }}
-              />
-              <Bar dataKey="total" fill="#f59e0b" radius={[0, 4, 4, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {dados.mercadosPorTipo.length > 0 ? (
+          <div className="adm-chart-box">
+            <h3>Mercados por Tipo</h3>
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={dados.mercadosPorTipo} layout="vertical">
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
+                <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
+                <YAxis dataKey="tipo" type="category" stroke="var(--cinza-texto)" fontSize={12} width={80} />
+                <Tooltip
+                  contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
+                  labelStyle={{ color: 'var(--branco)' }}
+                />
+                <Bar dataKey="total" fill="#f59e0b" radius={[0, 4, 4, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="adm-chart-box">
+            <h3>Mercados por Tipo</h3>
+            <p className="adm-empty">Nenhum dado de mercado disponível.</p>
+          </div>
+        )}
 
-        <div className="adm-chart-box">
-          <h3>Entregas por Tipo</h3>
-          <ResponsiveContainer width="100%" height={200}>
-            <BarChart data={dados.entregasPorTipo} layout="vertical">
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
-              <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
-              <YAxis dataKey="status" type="category" stroke="var(--cinza-texto)" fontSize={12} width={80} />
-              <Tooltip
-                contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
-                labelStyle={{ color: 'var(--branco)' }}
-              />
-              <Bar dataKey="total" radius={[0, 4, 4, 0]}>
-                {dados.entregasPorTipo.map((entry, i) => (
-                  <Cell key={i} fill={STATUS_COR[entry.status] ?? '#888'} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {dados.entregasPorTipo.length > 0 ? (
+          <div className="adm-chart-box">
+            <h3>Entregas por Tipo</h3>
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={dados.entregasPorTipo} layout="vertical">
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--azul-borda)" />
+                <XAxis type="number" stroke="var(--cinza-texto)" fontSize={12} />
+                <YAxis dataKey="status" type="category" stroke="var(--cinza-texto)" fontSize={12} width={80} />
+                <Tooltip
+                  contentStyle={{ background: 'var(--azul-card)', border: '1px solid var(--azul-borda)', borderRadius: 8 }}
+                  labelStyle={{ color: 'var(--branco)' }}
+                />
+                <Bar dataKey="total" radius={[0, 4, 4, 0]}>
+                  {dados.entregasPorTipo.map((entry, i) => (
+                    <Cell key={i} fill={STATUS_COR[entry.status] ?? '#888'} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="adm-chart-box">
+            <h3>Entregas por Tipo</h3>
+            <p className="adm-empty">Nenhum dado de entrega disponível.</p>
+          </div>
+        )}
       </div>
     </div>
   )

@@ -272,7 +272,11 @@ export default function MapaProximos() {
                     key={m.id_mercado}
                     position={[m.latitude, m.longitude]}
                     icon={iconeMercado}
-                    eventHandlers={{ click: () => setMercadoSelecionado(m) }}
+                    ref={(node) => {
+                      if (node) {
+                        node.on('click', () => setMercadoSelecionado(m))
+                      }
+                    }}
                   >
                     <Popup>
                       <div className="mp-popup">

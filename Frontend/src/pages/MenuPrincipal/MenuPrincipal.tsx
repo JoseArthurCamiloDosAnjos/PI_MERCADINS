@@ -154,6 +154,7 @@ export default function Mercadins() {
   const [totalPedidos, setTotalPedidos] = useState(0);
   const [carregando, setCarregando] = useState(true);
   const [statsCarregadas, setStatsCarregadas] = useState(false);
+  const [statsErro, setStatsErro] = useState(false);
   const [busca, setBusca] = useState("");
   const [local, setLocal] = useState("");
   const [categoria, setCategoria] = useState("Todos");
@@ -230,9 +231,13 @@ export default function Mercadins() {
           setTotalPedidos(data.stats?.totalPedidos ?? 0);
         }
         setStatsCarregadas(true);
+        setStatsErro(false);
       })
       .catch(() => {
-        setStatsCarregadas(true);
+        if (ativo) {
+          setStatsCarregadas(true);
+          setStatsErro(true);
+        }
       })
       .finally(() => {
         if (ativo) setCarregando(false);
@@ -763,7 +768,19 @@ const lojasFiltradas = useMemo(() => {
             </aside>
           </div>
 
-          {statsCarregadas && (totalMercados > 0 || totalPedidos > 0 || notaMedia > 0) && (
+          {!statsCarregadas ? (
+            <div className="stats skeleton" aria-hidden="true">
+              <StatSkeleton />
+              <StatSkeleton />
+              <StatSkeleton />
+            </div>
+          ) : statsErro ? (
+            <div className="stats" role="status" aria-live="polite">
+              <Stat value="—" label="mercados parceiros" />
+              <Stat value="—" label="pedidos entregues" />
+              <Stat value="—" label="avaliação média" />
+            </div>
+          ) : (totalMercados > 0 || totalPedidos > 0 || notaMedia > 0) ? (
             <div className="stats">
               {totalMercados > 0 && (
                 <Stat
@@ -784,7 +801,7 @@ const lojasFiltradas = useMemo(() => {
                 />
               )}
             </div>
-          )}
+          ) : null}
         </div>
       </section>
 
@@ -1240,6 +1257,15 @@ function Stat({ value, label }: { value: string; label: string }) {
     <div className="stat">
       <strong>{value}</strong>
       <span>{label}</span>
+    </div>
+  );
+}
+
+function StatSkeleton() {
+  return (
+    <div className="stat skeleton" aria-hidden="true">
+      <div className="sk sk-line" style={{ width: "40px", height: "24px", margin: "0 auto 4px" }} />
+      <div className="sk sk-line" style={{ width: "70px", height: "14px", margin: "0 auto" }} />
     </div>
   );
 }

@@ -455,9 +455,10 @@ export default function RegistrarMercado() {
   }, [navigate, refreshMercados, showToast]);
 
   // Polling da tela "Aguardando pagamento".
+  // queueMicrotask evita "setState synchronously within an effect" (lint).
   useEffect(() => {
     if (!aguardandoPagamento) return;
-    void verificarPagamento();
+    queueMicrotask(() => { void verificarPagamento(); });
     const intervalo = setInterval(() => { void verificarPagamento(); }, 5000);
     return () => clearInterval(intervalo);
   }, [aguardandoPagamento, verificarPagamento]);

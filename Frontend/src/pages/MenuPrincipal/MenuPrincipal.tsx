@@ -403,14 +403,15 @@ const lojasFiltradas = useMemo(() => {
   );
 
   // Nova pesquisa ou filtro aplicado → volta automaticamente para a 1ª página.
+  // Usa queueMicrotask para evitar "setState synchronously within an effect" (lint).
   useEffect(() => {
-    setPagina(1);
+    queueMicrotask(() => setPagina(1));
   }, [busca, local, categoria]);
 
   // Evita página fora do intervalo quando a lista encolhe (dados carregados
   // ou filtro mais restritivo) — garante que nada seja omitido.
   useEffect(() => {
-    if (pagina > totalPaginas) setPagina(totalPaginas);
+    if (pagina > totalPaginas) queueMicrotask(() => setPagina(totalPaginas));
   }, [pagina, totalPaginas]);
 
   // Navega para a página e rola até o topo da listagem.

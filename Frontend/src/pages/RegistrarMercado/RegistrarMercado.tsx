@@ -66,20 +66,33 @@ export default function RegistrarMercado() {
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [localizando, setLocalizando] = useState(false);
   const [categorias, setCategorias] = useState<string[]>([]);
-  const [aguardandoPagamento, setAguardandoPagamento] = useState(() => {
-    if (new URLSearchParams(window.location.search).get('pagamento') === '1') {
-      localStorage.setItem('aguardandoPagamento', '1');
-      return true;
-    }
-    return localStorage.getItem('aguardandoPagamento') === '1';
-  });
+  // O retorno do Asaas NÃO vem de callback.successUrl (redirecionamento
+  // instável): esta flag apenas retoma a tela de status nesta aba. A
+  // confirmação real sempre vem do backend (webhook + polling de minhaAssinatura).
+  const [aguardandoPagamento, setAguardandoPagamento] = useState(
+    () => localStorage.getItem('aguardandoPagamento') === '1'
+  );
   const [urlPagamento, setUrlPagamento] = useState<string | null>(null);
   const [statusAtual, setStatusAtual] = useState<'pendente' | 'ativa' | 'erro' | null>(null);
+  // 'aba' = usuário fechou a aba do Asaas sem confirmar;
+  // 'cobranca' = o Asaas recusou/expirou a cobrança (FAILED/EXPIRED/DELETED).
+  const [naoConcluido, setNaoConcluido] = useState<'aba' | 'cobranca' | null>(null);
   const janelaAsaasRef = useRef<Window | null>(null);
 
   function fecharAbaAsaas() {
     try { janelaAsaasRef.current?.close(); } catch { /* aba já fechada */ }
     janelaAsaasRef.current = null;
+  }
+
+  // Abre o checkout do Asaas em NOVA ABA e guarda a referência para:
+  //  • fechá-la sozinha quando o backend confirmar o pagamento;
+  //  • detectar se o usuário a fechou sem pagar (nunca vira "aprovado").
+  function abrirCheckout() {
+    if (!urlPagamento) return;
+    const aba = window.open(urlPagamento, '_blank');
+    if (aba) janelaAsaasRef.current = aba;
+    setNaoConcluido(null);
+    setStatusAtual('pendente');
   }
 
   function alternarCategoria(id: string) {
@@ -274,29 +287,42 @@ export default function RegistrarMercado() {
   }
 
   async function criarCheckout() {
-    const checkout = await api.criarCheckout({
-      codigo_plano: planoId,
-      ciclo: planoSelecionado?.cobranca === 'anual' ? 'anual' : 'mensal',
-      mercado: {
-        nome: form.nome,
-        email: form.email,
-        telefone: form.telefone.replace(/\D/g, ''),
-        cnpj: form.cnpj.replace(/\D/g, ''),
-        descricao: form.descricao.trim(),
-        cep: form.cep.replace(/\D/g, ''),
-        estado: form.estado,
-        cidade: form.cidade,
-        bairro: form.bairro,
-        rua: form.rua,
-        plano: planoId,
-        categorias,
-        horario: horarioEnvioLocal(),
-        ...dadosEntrega(),
-        aceite_termos: aceite,
-        asaas_wallet_id: wallet.trim() || null,
-      },
-    });
+    // Abre a aba em branco JÁ NO CLIQUE (antes de qualquer await) para não
+    // ser bloqueada pelo popup blocker; ela só navega quando o Asaas devolver
+    // a URL. Em caso de falha, a aba em branco é fechada.
+    const aba = window.open('about:blank', '_blank');
+
+    let checkout: Awaited<ReturnType<typeof api.criarCheckout>>;
+    try {
+      checkout = await api.criarCheckout({
+        codigo_plano: planoId,
+        ciclo: planoSelecionado?.cobranca === 'anual' ? 'anual' : 'mensal',
+        mercado: {
+          nome: form.nome,
+          email: form.email,
+          telefone: form.telefone.replace(/\D/g, ''),
+          cnpj: form.cnpj.replace(/\D/g, ''),
+          descricao: form.descricao.trim(),
+          cep: form.cep.replace(/\D/g, ''),
+          estado: form.estado,
+          cidade: form.cidade,
+          bairro: form.bairro,
+          rua: form.rua,
+          plano: planoId,
+          categorias,
+          horario: horarioEnvioLocal(),
+          ...dadosEntrega(),
+          aceite_termos: aceite,
+          asaas_wallet_id: wallet.trim() || null,
+        },
+      });
+    } catch (erro) {
+      try { aba?.close(); } catch { /* aba já fechada */ }
+      throw erro;
+    }
+
     if (!checkout?.urlCheckout) {
+      try { aba?.close(); } catch { /* aba já fechada */ }
       if (checkout?.mercado) {
         localStorage.removeItem('aguardandoPagamento');
         showToast('sucesso', checkout.mensagem || 'Sua loja já está ativa.');
@@ -310,9 +336,19 @@ export default function RegistrarMercado() {
     localStorage.setItem('aguardandoPagamento', '1');
     setUrlPagamento(checkout.urlCheckout);
     setStatusAtual('pendente');
+    setNaoConcluido(null);
     setAguardandoPagamento(true);
 
-    window.location.href = checkout.urlCheckout;
+    // A página original NUNCA sai da tela: o pagamento roda na nova aba e o
+    // status é atualizado aqui por polling do backend (webhook do Asaas).
+    if (aba && !aba.closed) {
+      aba.location.href = checkout.urlCheckout;
+      janelaAsaasRef.current = aba;
+    } else {
+      janelaAsaasRef.current = null;
+      // Popup bloqueado/fechado: urlPagamento fica salva e o botão
+      // "Ir para o pagamento" da tela de status abre a aba na próxima ação.
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -358,46 +394,89 @@ export default function RegistrarMercado() {
     }
   }
 
+  // ── Verificação de pagamento (fonte única de verdade) ──────────────────────
+  // O status vem SEMPRE do backend: o webhook do Asaas confirma a cobrança e
+  // minhaAssinatura faz o sync de segurança. Fechar a aba nunca aprova nada.
+  const emCursoRef = useRef(false);
+  const verificarPagamento = useCallback(async (feedback = false) => {
+    if (emCursoRef.current) return;
+    emCursoRef.current = true;
+    try {
+      const r = await api.minhaAssinatura();
+      if (r?.assinatura?.status === 'ativa') {
+        fecharAbaAsaas();
+        localStorage.removeItem('aguardandoPagamento');
+        setNaoConcluido(null);
+        setStatusAtual('ativa');
+        showToast('sucesso', 'Pagamento confirmado! Mercado criado.');
+        await refreshMercados();
+        const idMercado = r.assinatura.id_mercado ?? r.mercado?.id_mercado;
+        setTimeout(() => {
+          navigate(idMercado ? `/vendedor/mercado/${idMercado}` : '/vendedor');
+        }, 1200);
+      } else if (r?.assinatura?.status === 'pendente') {
+        setStatusAtual('pendente');
+        setUrlPagamento(r.urlPagamento || null);
+        const cobrancaFalhou = ['FAILED', 'DELETED', 'EXPIRED']
+          .includes(String(r.pagamento_asaas?.status ?? ''));
+        setNaoConcluido(atual => (cobrancaFalhou ? 'cobranca' : atual));
+        if (feedback) {
+          showToast(
+            cobrancaFalhou ? 'erro' : 'info',
+            cobrancaFalhou
+              ? 'O pagamento não foi concluído (recusado ou expirado). Tente pagar novamente.'
+              : r.pagamento_asaas?.status === 'PENDING'
+                ? 'Pagamento identificado no Asaas, aguardando a confirmação do banco. Tente novamente em instantes.'
+                : 'Pagamento ainda não confirmado. Tente novamente em instantes.'
+          );
+        }
+      } else {
+        localStorage.removeItem('aguardandoPagamento');
+        setAguardandoPagamento(false);
+        setStatusAtual(null);
+        setNaoConcluido(null);
+      }
+    } catch {
+      setStatusAtual('erro');
+    } finally {
+      emCursoRef.current = false;
+    }
+  }, [navigate, refreshMercados, showToast]);
+
+  // Polling da tela "Aguardando pagamento".
   useEffect(() => {
     if (!aguardandoPagamento) return;
+    void verificarPagamento();
+    const intervalo = setInterval(() => { void verificarPagamento(); }, 5000);
+    return () => clearInterval(intervalo);
+  }, [aguardandoPagamento, verificarPagamento]);
 
-    let cancelado = false;
-    let emCurso = false;
+  // Monitora a aba do Asaas: fechada sem confirmação → avisa o usuário e
+  // libera "tentar novamente". O fechamento NUNCA é tratado como pagamento
+  // aprovado — só o backend (webhook) define isso.
+  useEffect(() => {
+    if (!aguardandoPagamento || statusAtual !== 'pendente' || naoConcluido) return;
+    const monitor = setInterval(() => {
+      const aba = janelaAsaasRef.current;
+      if (aba && aba.closed) {
+        janelaAsaasRef.current = null;
+        setNaoConcluido('aba');
+      }
+    }, 1000);
+    return () => clearInterval(monitor);
+  }, [aguardandoPagamento, statusAtual, naoConcluido]);
 
-    async function verificar() {
-      if (emCurso) return;
-      emCurso = true;
-      try {
-        const r = await api.minhaAssinatura();
-        if (cancelado) return;
-        if (r?.assinatura?.status === 'ativa') {
-          fecharAbaAsaas();
-          localStorage.removeItem('aguardandoPagamento');
-          setStatusAtual('ativa');
-          showToast('sucesso', 'Pagamento confirmado! Mercado criado.');
-          await refreshMercados();
-          const idMercado = r.assinatura.id_mercado ?? r.mercado?.id_mercado;
-          setTimeout(() => {
-            navigate(idMercado ? `/vendedor/mercado/${idMercado}` : '/vendedor');
-          }, 1200);
-        } else if (r?.assinatura?.status === 'pendente') {
-          setStatusAtual('pendente');
-          setUrlPagamento(r.urlPagamento || null);
-        } else {
-          localStorage.removeItem('aguardandoPagamento');
-          setAguardandoPagamento(false);
-        }
-      } catch {
-        if (!cancelado) setStatusAtual('erro');
-      } finally {
-        emCurso = false;
+  // Comunicação segura entre abas do Mercadins (evento storage do mesmo
+  // origin): se outra aba concluiu o pagamento, esta re-verifica no backend.
+  useEffect(() => {
+    function aoMudarStorage(e: StorageEvent) {
+      if (e.key === 'aguardandoPagamento' && e.newValue === null) {
+        void verificarPagamento();
       }
     }
-
-    verificar();
-    const intervalo = setInterval(verificar, 5000);
-    return () => { cancelado = true; clearInterval(intervalo); };
-  }, [aguardandoPagamento, navigate, refreshMercados, showToast]);
+    window.addEventListener('storage', aoMudarStorage);
+    return () => window.removeEventListener('storage', aoMudarStorage);
+  }, [verificarPagamento]);
 
   // ── Tela de status (aguardando pagamento) ────────────────────────────────
   if (aguardandoPagamento) {
@@ -421,59 +500,48 @@ export default function RegistrarMercado() {
           <div className="form-card rm-status-card">
             <h1>Aguardando pagamento</h1>
             <p className="rm-status-sub">
-              Seu mercado será criado automaticamente assim que o pagamento for confirmado.
-              A aba do Asaas fecha sozinha quando o pagamento passar.
+              O checkout do Asaas foi aberto em outra aba — esta página fica
+              aberta e atualiza sozinha. Quando o pagamento for confirmado, a
+              aba do Asaas é fechada automaticamente e seu mercado é criado.
             </p>
 
             {urlPagamento && statusAtual !== 'ativa' && (
               <div className="rm-status-acoes">
-                <a href={urlPagamento} className="btn btn-primary">
-                  <IconShoppingCart size={16} /> Ir para o pagamento
-                </a>
+                <button className="btn btn-primary" onClick={abrirCheckout}>
+                  <IconShoppingCart size={16} />
+                  {naoConcluido ? 'Tentar pagar novamente' : 'Ir para o pagamento'}
+                </button>
                 <p className="rm-status-dica">
-                  Se a página não abrir automaticamente, use o botão acima.
+                  O pagamento acontece em uma nova aba do navegador. Se o
+                  navegador bloquear a abertura, clique no botão acima.
                 </p>
               </div>
+            )}
+
+            {statusAtual === 'pendente' && naoConcluido && (
+              <p className="rm-status-erro" role="alert">
+                {naoConcluido === 'aba'
+                  ? 'A aba de pagamento foi fechada antes da confirmação. Se você já pagou, clique em "Já paguei"; caso contrário, tente pagar novamente.'
+                  : 'O pagamento não foi concluído (recusado ou expirado). Você pode tentar pagar novamente.'}
+              </p>
             )}
 
             {statusAtual === 'pendente' && (
               <div className="rm-status-acoes">
                 <button
                   className="btn btn-secondary"
-                  onClick={async () => {
-                    try {
-                      const r = await api.minhaAssinatura();
-                      if (r?.assinatura?.status === 'ativa') {
-                        fecharAbaAsaas();
-                        localStorage.removeItem('aguardandoPagamento');
-                        showToast('sucesso', 'Pagamento confirmado! Mercado criado.');
-                        await refreshMercados();
-                        const idM = r.assinatura.id_mercado ?? r.mercado?.id_mercado;
-                        setTimeout(() => navigate(idM ? `/vendedor/mercado/${idM}` : '/vendedor'), 1200);
-                      } else if (r?.assinatura?.status === 'pendente') {
-                        const cobranca = r.pagamento_asaas?.status;
-                        showToast(
-                          'info',
-                          cobranca === 'PENDING'
-                            ? 'Pagamento identificado no Asaas, aguardando a confirmação do banco. Tente novamente em instantes.'
-                            : 'Pagamento ainda não confirmado. Tente novamente em instantes.'
-                        );
-                      } else {
-                        showToast('info', 'Pagamento ainda não confirmado. Tente novamente em instantes.');
-                      }
-                    } catch {
-                      showToast('erro', 'Erro ao verificar pagamento.');
-                    }
-                  }}
+                  onClick={() => { void verificarPagamento(true); }}
                 >
                   Já paguei — atualizar status
                 </button>
                 <button
                   className="btn btn-outline"
                   onClick={() => {
+                    fecharAbaAsaas();
                     localStorage.removeItem('aguardandoPagamento');
                     setAguardandoPagamento(false);
                     setStatusAtual(null);
+                    setNaoConcluido(null);
                   }}
                 >
                   Cancelar e voltar ao formulário
@@ -497,6 +565,7 @@ export default function RegistrarMercado() {
                     localStorage.removeItem('aguardandoPagamento');
                     setAguardandoPagamento(false);
                     setStatusAtual(null);
+                    setNaoConcluido(null);
                   }}
                 >
                   Voltar ao formulário

@@ -116,7 +116,9 @@ async function criarCustomer({ nome, email, cpfCnpj, mobilePhone }) {
   return chamarApi('/v3/customers', { method: 'POST', body })
 }
 
-async function criarAssinatura({ customerId, valor, ciclo, descricao, redirectUrl, billingType }) {
+// Sem callback.successUrl: o checkout é aberto em NOVA ABA pelo frontend e o
+// retorno é confirmado pelo webhook Asaas (assinaturaController.webhookAsaas).
+async function criarAssinatura({ customerId, valor, ciclo, descricao, billingType }) {
   const vencimento = new Date()
   vencimento.setDate(vencimento.getDate() + 3)
   const nextDueDate = vencimento.toISOString().slice(0, 10)
@@ -129,31 +131,8 @@ async function criarAssinatura({ customerId, valor, ciclo, descricao, redirectUr
     nextDueDate,
     description: descricao || 'Assinatura Mercadins',
   }
-  if (redirectUrl) {
-    corpo.callback = { successUrl: redirectUrl, autoRedirect: true }
-  }
 
-  try {
-    const assinatura = await chamarApi('/v3/subscriptions', { method: 'POST', body: corpo })
-    return { ...assinatura, semRedirect: false }
-  } catch (erro) {
-    if (corpo.callback && (erro.status >= 400 && erro.status < 500 || erro.status >= 500) && erroDeCallbackRecusado(erro.message, erro.code)) {
-      delete corpo.callback
-      try {
-        const assinatura = await chamarApi('/v3/subscriptions', { method: 'POST', body: corpo })
-        if (!assinatura?.id) throw new Error('Asaas não devolveu o id da assinatura.')
-        return { ...assinatura, semRedirect: true }
-      } catch (erroSemCallback) {
-        throw erroSemCallback
-      }
-    }
-    throw erro
-  }
-}
-
-function erroDeCallbackRecusado(msg, code) {
-  const texto = `${String(msg || '')} ${String(code || '')}`;
-  return /successUrl|callback|dom[ií]nio|domain|redirect.*url|return.*url|autoRedirect|blocked|not.allowed|invalid.*domain|origem|http.*origin/i.test(texto);
+  return chamarApi('/v3/subscriptions', { method: 'POST', body: corpo })
 }
 
 async function buscarUrlPagamento(subscriptionId) {
@@ -172,17 +151,6 @@ async function buscarFaturaAssinatura(subscriptionId, { tentativas = 4, esperaMs
     if (pagamento?.invoiceUrl) return pagamento
   }
   return null
-}
-
-// Grava o retorno automático na PRÓPRIA fatura que o cliente vai pagar
-// (PUT /v3/payments/{id}) — mesmo mecanismo do fluxo de pedido. Validado na
-// sandbox: domínio cadastrado aceita (200), localhost recusa (400 invalid_object).
-async function atualizarCallbackPagamento(paymentId, redirectUrl) {
-  if (!paymentId || !redirectUrl) return null
-  return chamarApi(`/v3/payments/${paymentId}`, {
-    method: 'PUT',
-    body: { callback: { successUrl: redirectUrl, autoRedirect: true } },
-  })
 }
 
 async function buscarPagamentosAssinatura(subscriptionId, limite = 10) {
@@ -212,7 +180,9 @@ function montarSplitVendedor(walletId, externalReference) {
   return [split];
 }
 
-async function criarPagamentoPedido({ customerId, valor, descricao, externalReference, redirectUrl, splits, billingType }) {
+// Sem callback.successUrl: o checkout é aberto em NOVA ABA pelo frontend e a
+// confirmação vem do webhook do Asaas (pedidoController.processarPagamentoPedido).
+async function criarPagamentoPedido({ customerId, valor, descricao, externalReference, splits, billingType }) {
   const corpo = {
     customer: customerId,
     billingType: billingType || 'UNDEFINED',
@@ -222,39 +192,15 @@ async function criarPagamentoPedido({ customerId, valor, descricao, externalRefe
     externalReference,
   }
   if (Array.isArray(splits) && splits.length > 0) corpo.splits = splits
-  if (redirectUrl) {
-    corpo.callback = { successUrl: redirectUrl, autoRedirect: true }
-  }
 
-  try {
-    const pagamento = await chamarApi('/v3/payments', { method: 'POST', body: corpo })
-    return {
-      id: pagamento.id,
-      status: pagamento.status,
-      vencimento: pagamento.dueDate || null,
-      urlPagamento: pagamento.invoiceUrl || '',
-      split: Array.isArray(pagamento.split) ? pagamento.split : [],
-      semRedirect: false,
-    }
-  } catch (erro) {
-    if (corpo.callback && (erro.status >= 400 && erro.status < 500 || erro.status >= 500) && erroDeCallbackRecusado(erro.message, erro.code)) {
-      delete corpo.callback
-      try {
-        const pagamento = await chamarApi('/v3/payments', { method: 'POST', body: corpo })
-        if (!pagamento?.id) throw new Error('Asaas não devolveu o id da cobrança.')
-        return {
-          id: pagamento.id,
-          status: pagamento.status,
-          vencimento: pagamento.dueDate || null,
-          urlPagamento: pagamento.invoiceUrl || '',
-          split: Array.isArray(pagamento.split) ? pagamento.split : [],
-          semRedirect: true,
-        }
-      } catch (erroSemCallback) {
-        throw erroSemCallback
-      }
-    }
-    throw erro
+  const pagamento = await chamarApi('/v3/payments', { method: 'POST', body: corpo })
+  return {
+    id: pagamento.id,
+    status: pagamento.status,
+    vencimento: pagamento.dueDate || null,
+    urlPagamento: pagamento.invoiceUrl || '',
+    split: Array.isArray(pagamento.split) ? pagamento.split : [],
+    semRedirect: false,
   }
 }
 
@@ -360,7 +306,6 @@ module.exports = {
   criarAssinatura,
   buscarUrlPagamento,
   buscarFaturaAssinatura,
-  atualizarCallbackPagamento,
   buscarPagamentosAssinatura,
   cancelarAssinatura,
   montarSplitVendedor,

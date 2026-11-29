@@ -4,7 +4,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../hooks/useToast';
-import { fecharAbaAsaas, temAbaAsaasAberta } from '../../utils/abaAsaas';
+import {
+  abrirAbaAsaas,
+  fecharAbaAsaas,
+  temAbaAsaasAberta,
+  temAbaAsaasRegistrada,
+} from '../../utils/abaAsaas';
 import ToastContainer from '../../components/Toast';
 import LogoTopbar from '../../components/LogoTopbar';
 import { nomeStatusCliente, passosPedido, indiceDoStatus, type TipoEntrega } from '../../utils/statusPedido';
@@ -254,6 +259,7 @@ function DetalhePedido({
   const [carregado, setCarregado] = useState(false);
   const [confirmando, setConfirmando] = useState(false);
   const [cancelando, setCancelando] = useState(false);
+  const [abaFechada, setAbaFechada] = useState(false);
 
   const carregar = useCallback(async () => {
     try {
@@ -292,6 +298,7 @@ function DetalhePedido({
     // primeiro load com a cobrança já paga (ex.: confirmou antes do mount)
     const primeiroLoad = anterior === null && statusPedido !== 'aguardando_pagamento' && temAbaAsaasAberta();
     if (pagou || primeiroLoad) {
+      setAbaFechada(false);
       fecharAbaAsaas();
       if (statusPedido === 'pendente') {
         showToast('sucesso', 'Pagamento confirmado! A aba do pagamento foi fechada.');
@@ -313,6 +320,19 @@ function DetalhePedido({
     const timer = setInterval(() => { carregar(); }, 10000);
     return () => clearInterval(timer);
   }, [statusPedido, carregar]);
+
+  // Monitora a aba do Asaas: fechada sem confirmação → avisa o usuário e
+  // libera nova tentativa. Fechar a aba NUNCA é tratado como pagamento
+  // aprovado — só o backend (webhook + sync com o Asaas) define isso.
+  useEffect(() => {
+    if (statusPedido !== 'aguardando_pagamento') return;
+    const monitor = setInterval(() => {
+      if (temAbaAsaasRegistrada() && !temAbaAsaasAberta()) {
+        setAbaFechada(true);
+      }
+    }, 1000);
+    return () => clearInterval(monitor);
+  }, [statusPedido]);
 
   async function cancelarPedido() {
     setCancelando(true);
@@ -397,13 +417,33 @@ function DetalhePedido({
           <div className="mp-pix">
             <h3>Finalize o pagamento para a loja iniciar o preparo</h3>
             <p className="mp-pix__aviso">
-              Assim que o pagamento for confirmado, esta página atualiza sozinha.
+              O pagamento foi aberto em outra aba — esta página fica aberta e
+              atualiza sozinha. Quando o pagamento for confirmado, a aba é
+              fechada automaticamente.
             </p>
+
+            {abaFechada && (
+              <p className="mp-pix__aviso" role="alert">
+                A aba de pagamento foi fechada antes da confirmação. Se você já
+                pagou, aguarde alguns instantes — esta página atualiza sozinha.
+                Caso contrário, abra o pagamento novamente.
+              </p>
+            )}
 
             {pagamento.urlPagamento && (
               <p style={{ marginTop: 14 }}>
-                <a href={pagamento.urlPagamento} target="_blank" rel="noreferrer">
-                  Abrir a página de pagamento
+                <a
+                  href={pagamento.urlPagamento}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (abrirAbaAsaas(pagamento.urlPagamento)) {
+                      setAbaFechada(false);
+                    } else {
+                      showToast('erro', 'O navegador bloqueou a nova aba. Permita pop-ups para este site.');
+                    }
+                  }}
+                >
+                  {abaFechada ? 'Abrir pagamento novamente' : 'Abrir a página de pagamento'}
                 </a>
               </p>
             )}

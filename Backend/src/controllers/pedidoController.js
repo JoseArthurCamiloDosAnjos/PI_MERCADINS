@@ -535,9 +535,8 @@ const criarPedido = async (req, res) => {
         splitEnviado = !!splits;
         motivoSplit = '';
 
-        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
-        const redirectUrl = `${frontendUrl}/pedidos/${pedido.id}?pagamento=1`;
-
+        // Sem callback.successUrl: o checkout é aberto em NOVA ABA pelo
+        // frontend e o retorno vem do webhook do Asaas (processarPagamentoPedido).
         const descricao = `Pedido nº ${pedido.id} — ${mercado.nome}`;
         let pagamento;
         const billingType = formaPagamento === 'boleto' ? 'BOLETO' : 'UNDEFINED';
@@ -549,7 +548,6 @@ const criarPedido = async (req, res) => {
             externalReference: refPedido,
             splits: splits || undefined,
             billingType,
-            redirectUrl,
           });
         } catch (erroSplit) {
           motivoSplit = String(erroSplit.message || '');
@@ -586,7 +584,6 @@ const criarPedido = async (req, res) => {
               descricao,
               externalReference: refPedido,
               billingType,
-              redirectUrl,
             });
           }
         }

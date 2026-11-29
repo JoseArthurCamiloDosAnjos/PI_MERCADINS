@@ -12,6 +12,7 @@ import { useToast } from './hooks/useToast'
 import ToastContainer from './components/Toast'
 import CookieBanner from './components/CookieBanner/CookieBanner'
 import { type EnderecoEntrega, carregarEndereco, salvarEndereco, limparEnderecoSalvo, formatarEndereco, ENDERECO_VAZIO } from './utils/endereco'
+import { abrirAbaEmBranco, abrirAbaAsaas, navegarAbaAsaas, fecharAbaAsaas } from './utils/abaAsaas'
 
 const Login = lazy(() => import('./pages/Login/Login'))
 const PaginaNaoEncontrada = lazy(() => import('./pages/PaginaNaoEncontrada/PaginaNaoEncontrada'))
@@ -312,6 +313,10 @@ function CartWrapper() {
       setTimeout(() => navigate('/auth'), 1600)
       return
     }
+    // Pagamento online abre em NOVA ABA: a aba em branco nasce já no clique
+    // (evita popup blocker) e só navega quando o Asaas devolver a URL.
+    const ehPagamentoOnline = formaPagamento === 'cartao' || formaPagamento === 'boleto'
+    const abaEmBranco = ehPagamentoOnline ? abrirAbaEmBranco() : null
     setFinalizando(true)
     try {
       const resposta = await api.criarPedido(mercadoId, {
@@ -324,16 +329,24 @@ function CartWrapper() {
         forma_pagamento: formaPagamento,
       })
       const idPedido = resposta.pedido?.id
+      const urlPagamento = resposta.pagamento?.urlPagamento
 
-      if ((formaPagamento === 'cartao' || formaPagamento === 'boleto') && resposta.pagamento?.urlPagamento) {
+      if (ehPagamentoOnline && urlPagamento) {
         carrinho.limpar()
         setObservacao('')
         setCupom(null)
         setAgendamento('')
         if (mercadoId) salvarEscolhas(mercadoId, { tipoEntrega: tipoEfetivo })
-        window.location.href = resposta.pagamento.urlPagamento
+        // A página original segue para o detalhe do pedido, que acompanha o
+        // status (webhook do Asaas) e fecha a aba do pagamento ao confirmar.
+        if (!navegarAbaAsaas(urlPagamento)) {
+          abrirAbaAsaas(urlPagamento) // popup bloqueado/aba fechada: nova tentativa
+        }
+        navigate(idPedido ? `/pedidos/${idPedido}` : '/pedidos')
         return
       }
+
+      if (abaEmBranco) fecharAbaAsaas() // sem URL de pagamento: fecha a aba em branco
 
       carrinho.limpar()
       setObservacao('')
@@ -343,6 +356,7 @@ function CartWrapper() {
       showToast('sucesso', 'Pedido enviado com sucesso!')
       navigate(idPedido ? `/pedidos/${idPedido}` : '/pedidos')
     } catch (e: unknown) {
+      if (abaEmBranco) fecharAbaAsaas() // falhou o pedido: não deixa aba em branco aberta
       showToast('erro', e instanceof Error ? e.message : 'Erro ao enviar pedido.')
     } finally {
       setFinalizando(false)

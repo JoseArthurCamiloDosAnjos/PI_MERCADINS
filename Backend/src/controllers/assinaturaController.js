@@ -134,24 +134,9 @@ async function sincronizarComAsaas(sql, assinatura) {
   return { confirmado: false, pagamento: pendente };
 }
 
-function baseFrontend() {
-  return (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
-}
-
-// Grava o retorno automático (callback.successUrl) na fatura que o cliente vai
-// pagar — best-effort: se o Asaas recusar (ex.: localhost), o checkout segue e o
-// acompanhamento é pelo polling da tela "Aguardando pagamento".
-async function aplicarCallbackNaFatura(paymentId, successUrl) {
-  if (!paymentId || !successUrl) return false;
-  try {
-    await asaas.atualizarCallbackPagamento(paymentId, successUrl);
-    return true;
-  } catch (erro) {
-    console.warn(`assinatura: callback não gravado na fatura ${paymentId} (${erro.message}) — segue sem retorno automático.`);
-    return false;
-  }
-}
-
+// O checkout é aberto em NOVA ABA pelo frontend. O retorno NÃO depende do
+// callback.successUrl do Asaas (redirecionamento instável): a confirmação vem
+// do webhook Asaas (token) reforçada pelo polling de minhaAssinatura.
 const criarCheckout = async (req, res) => {
   const id_usuario = req.usuarioId;
   const { codigo_plano, ciclo, mercado } = req.body;
@@ -245,12 +230,7 @@ const criarCheckout = async (req, res) => {
           } catch { /* falha ignorada */ }
 
           if (faturaRetomada?.invoiceUrl) {
-            console.log(`[callback] retomada ${assinaturaExistente.id} → fatura ${faturaRetomada.id}`);
-            await aplicarCallbackNaFatura(
-              faturaRetomada.id,
-              `${baseFrontend()}/registrar-mercado?pagamento=1`
-            );
-            console.log(`[callback] gravado na fatura retomada ${faturaRetomada.id}`);
+            console.log(`[checkout] retomada ${assinaturaExistente.id} → fatura ${faturaRetomada.id}`);
             return res.json({
               mensagem: 'Você já possui uma assinatura pendente. Retome o pagamento.',
               status: assinaturaExistente.status,
@@ -288,24 +268,18 @@ const criarCheckout = async (req, res) => {
     });
     const customerId = customer.id;
 
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
-    const redirectUrl = `${frontendUrl}/registrar-mercado`;
-
+    // Sem callback.successUrl: a aba do Asaas é aberta pelo frontend e o
+    // retorno é dado pelo webhook + polling (nunca pelo fechamento da aba).
     const assinaturaAsaas = await asaas.criarAssinatura({
       customerId,
       valor: plano.valor,
       ciclo: cicloDb,
       descricao: `Plano ${plano.nome} Mercadins — ${cicloDb === 'ANUAL' ? 'anual' : 'mensal'}`,
-      redirectUrl: `${redirectUrl}?pagamento=1`,
       billingType: 'UNDEFINED',
     });
 
     const fatura = await asaas.buscarFaturaAssinatura(assinaturaAsaas.id);
-    console.log(`[callback] assinatura ${assinaturaAsaas.id} → fatura ${fatura?.id || 'não achou'} (${fatura?.invoiceUrl || 'sem url'})`);
-    if (fatura?.id) {
-      await aplicarCallbackNaFatura(fatura.id, `${redirectUrl}?pagamento=1`);
-      console.log(`[callback] gravado na fatura ${fatura.id}`);
-    }
+    console.log(`[checkout] assinatura ${assinaturaAsaas.id} → fatura ${fatura?.id || 'não achou'} (${fatura?.invoiceUrl || 'sem url'})`);
     const urlCheckout = fatura?.invoiceUrl || null;
 
     const [assinatura] = await sql`
@@ -611,12 +585,6 @@ const webhookAsaas = async (req, res) => {
 
     if (pagamento?.id) {
       await registrarFatura(sql, assinatura, pagamento);
-      if (evento === 'PAYMENT_CREATED') {
-        const urlRedirect = `${baseFrontend()}/registrar-mercado?pagamento=1`;
-        console.log(`[callback] webhook PAYMENT_CREATED → fatura recorrente ${pagamento.id}`);
-        await aplicarCallbackNaFatura(pagamento.id, urlRedirect);
-        console.log(`[callback] gravado na fatura recorrente ${pagamento.id}`);
-      }
     }
 
     // ── Máquina de estados (helper em asaasService) ─────────────────────────

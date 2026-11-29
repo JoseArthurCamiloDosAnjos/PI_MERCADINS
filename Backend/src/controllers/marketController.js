@@ -30,6 +30,33 @@ function gerarSlug(nome) {
     .replace(/^-|-$/g, '');
 }
 
+// Monta um slug único: nome → nome-cidade → nome-cidade-2, -3, ...
+async function slugUnico(sql, nome, cidade, excetoId = null) {
+  const base = gerarSlug(nome);
+  const sufixoCidade = cidade ? gerarSlug(cidade) : "";
+
+  const ocupado = async (s) => {
+    const linhas = excetoId
+      ? await sql`SELECT 1 FROM mercados WHERE slug = ${s} AND id_mercado != ${excetoId}`
+      : await sql`SELECT 1 FROM mercados WHERE slug = ${s}`;
+    return linhas.length > 0;
+  };
+
+  const candidatos = [base];
+  if (sufixoCidade) candidatos.push(`${base}-${sufixoCidade}`);
+
+  for (const c of candidatos) {
+    if (!(await ocupado(c))) return c;
+  }
+
+  const prefixo = sufixoCidade ? `${base}-${sufixoCidade}` : base;
+  for (let n = 2; n < 1000; n++) {
+    const c = `${prefixo}-${n}`;
+    if (!(await ocupado(c))) return c;
+  }
+  return `${prefixo}-${Date.now()}`;
+}
+
 // Helpers de validação
 
 function limparMascara(valor) {
@@ -264,23 +291,32 @@ function validarDadosMercado(dados = {}) {
 }
 
 // Cria o mercado a partir de dados JÁ validados (ver validarDadosMercado).
+// Toda a rotina roda numa transação: mercado + vínculo de dono + categorias
+// são atômicos — nunca fica mercado sem dono (o que bloqueava "CNPJ já
+// cadastrado" para sempre). Notificação, subconta Asaas e geocodificação são
+// disparadas APÓS o commit e sempre recebem o POOL: são tarefas em background
+// e não podem usar o client da transação.
 async function criarMercadoCompleto(sql, id_usuario, d) {
-  const existente = await sql`
-    SELECT m.id_mercado, um.id_usuario AS dono_id
-    FROM mercados m
-    LEFT JOIN usuarios_mercados um ON um.id_mercado = m.id_mercado AND um.papel = 'dono'
-    WHERE m.cnpj = ${d.cnpj} OR m.email = ${d.email}
-  `;
+  // Reaproveita um mercado já existente com o mesmo CNPJ/e-mail (se do mesmo
+  // usuário) ou lança 409. Usado na entrada e de novo após corrida de INSERT.
+  const tratarExistentes = async (q) => {
+    const existente = await q`
+      SELECT m.id_mercado, um.id_usuario AS dono_id
+      FROM mercados m
+      LEFT JOIN usuarios_mercados um ON um.id_mercado = m.id_mercado AND um.papel = 'dono'
+      WHERE m.cnpj = ${d.cnpj} OR m.email = ${d.email}
+    `;
 
-  if (existente.length > 0) {
+    if (existente.length === 0) return null;
+
     const todosDoUsuario = existente.every(
       (e) => e.dono_id != null && Number(e.dono_id) === Number(id_usuario)
     );
     if (todosDoUsuario) {
-      const [jaExistente] = await sql`
+      const [jaExistente] = await q`
         SELECT * FROM mercados WHERE id_mercado = ${existente[0].id_mercado}
       `;
-      await sql`
+      await q`
         INSERT INTO usuarios_mercados (id_usuario, id_mercado, papel)
         SELECT ${id_usuario}, ${jaExistente.id_mercado}, 'dono'
         WHERE NOT EXISTS (
@@ -293,118 +329,147 @@ async function criarMercadoCompleto(sql, id_usuario, d) {
     const erro = new Error("CNPJ ou email já cadastrado");
     erro.status = 409;
     throw erro;
-  }
+  };
 
-  const [dono] = await sql`
-    SELECT is_admin FROM usuarios WHERE id_usuario = ${id_usuario}
-  `;
-  if (!dono?.is_admin) {
-    const [{ total: totalLojas }] = await sql`
-      SELECT COUNT(*)::int AS total
-      FROM usuarios_mercados
-      WHERE id_usuario = ${id_usuario} AND papel = 'dono'
+  const criar = async (q) => {
+    const jaExiste = await tratarExistentes(q);
+    if (jaExiste) return { mercado: jaExiste, criado: false };
+
+    const [dono] = await q`
+      SELECT is_admin FROM usuarios WHERE id_usuario = ${id_usuario}
     `;
-    const limiteLojas = d.plano === 'personalizado' ? 5 : 1;
-    if (totalLojas >= limiteLojas) {
-      const nomePlano = d.plano === 'personalizado' ? 'Personalizado'
-        : d.plano === 'profissional' ? 'Plus' : 'Essencial';
-      const erro = new Error(
-        `Seu plano ${nomePlano} permite até ${limiteLojas} ${limiteLojas === 1 ? 'loja' : 'lojas'}. Faça upgrade para adicionar mais.`
-      );
-      erro.status = 409;
-      throw erro;
-    }
-  }
-
-  let slug = gerarSlug(d.nome);
-  const slugExistente = await sql`
-    SELECT id_mercado FROM mercados WHERE slug = ${slug}
-  `;
-  if (slugExistente.length > 0) {
-    slug = `${slug}-${Date.now()}`;
-  }
-
-  const [novoMercado] = await sql`
-    INSERT INTO mercados (nome, email, telefone, cnpj, cep, estado, cidade, bairro, rua, descricao, slug, paleta, cor_base, cor_destaque, cor_texto, cor_icones, cor_texto_sec, plano, categorias, horario, taxa_entrega, pedido_minimo, oferece_entrega, oferece_retirada, termos_aceitos_em, termos_versao, termos_ip, asaas_wallet_id)
-    VALUES (
-      ${d.nome},
-      ${d.email},
-      ${d.telefone},
-      ${d.cnpj},
-      ${d.cep},
-      ${d.estado},
-      ${d.cidade},
-      ${d.bairro},
-      ${d.rua},
-      ${d.descricao},
-      ${slug},
-      ${d.paleta},
-      ${d.cor_base},
-      ${d.cor_destaque},
-      ${d.cor_texto},
-      ${d.cor_icones},
-      ${d.cor_texto_sec},
-      ${d.plano},
-      ${d.cats.valor},
-      ${d.horario?.valor ?? null},
-      ${Number(d.entrega?.taxa ?? 0).toFixed(2)},
-      ${Number(d.entrega?.minimo ?? 0).toFixed(2)},
-      ${d.entrega?.entrega ?? true},
-      ${d.entrega?.retirada ?? true},
-      ${d.aceite_termos ? new Date() : null},
-      ${d.aceite_termos ? VERSAO_TERMOS : ''},
-      ${d.termos_ip || ''},
-      ${d.asaas_wallet_id || null}
-    )
-    RETURNING *
-  `;
-
-  await sql`
-    INSERT INTO usuarios_mercados (id_usuario, id_mercado, papel)
-    VALUES (${id_usuario}, ${novoMercado.id_mercado}, 'dono')
-  `;
-
-  enviarNotificacao(sql, {
-    id_usuario,
-    id_mercado: novoMercado.id_mercado,
-    tipo: 'mercado_cadastrado',
-    titulo: 'Mercado cadastrado',
-    mensagem: `Olá! O mercado ${d.nome} foi cadastrado com sucesso no Mercadins. Acesse o painel do vendedor para cadastrar seus produtos e acompanhar os pedidos.`,
-  }).catch((err) => console.error('Falha na notificação de mercado:', err.message));
-
-  criarSubcontaDoMercado(sql, novoMercado).catch((err) =>
-    console.error('Falha ao criar subconta Asaas do mercado', novoMercado.id_mercado, ':', err.message)
-  );
-
-  // Geocodifica o endereço em segundo plano para o mapa de mercados próximos.
-  geocodificarEnderecoDoMercado(sql, novoMercado).catch((err) =>
-    console.error('Falha ao geocodificar mercado', novoMercado.id_mercado, ':', err.message)
-  );
-
-  if (d.cats.lista.length > 0) {
-    const nomesBonitos = d.cats.lista.map((c) => LABELS_CATEGORIAS[c] ?? c);
-    const linhasCategorias = await sql`
-      INSERT INTO categorias (id_mercado, nome)
-      SELECT ${novoMercado.id_mercado}, UNNEST(${nomesBonitos}::text[])
-      RETURNING id_categoria
-    `;
-
-    if (linhasCategorias.length > 0) {
-      await sql`
-        INSERT INTO produtos (nome, descricao, id_categoria, preco, estoque)
-        SELECT
-          'Cesta de demonstração — ' || initcap(c.nome),
-          'Produto criado automaticamente no cadastro. Edite ou apague e cadastre seus produtos reais.',
-          c.id_categoria,
-          ROUND((2 + random() * 28)::numeric, 2),
-          20 + floor(random() * 80)::int
-        FROM categorias c
-        WHERE c.id_mercado = ${novoMercado.id_mercado}
+    if (!dono?.is_admin) {
+      const [{ total: totalLojas }] = await q`
+        SELECT COUNT(*)::int AS total
+        FROM usuarios_mercados
+        WHERE id_usuario = ${id_usuario} AND papel = 'dono'
       `;
+      const limiteLojas = d.plano === 'personalizado' ? 5 : 1;
+      if (totalLojas >= limiteLojas) {
+        const nomePlano = d.plano === 'personalizado' ? 'Personalizado'
+          : d.plano === 'profissional' ? 'Plus' : 'Essencial';
+        const erro = new Error(
+          `Seu plano ${nomePlano} permite até ${limiteLojas} ${limiteLojas === 1 ? 'loja' : 'lojas'}. Faça upgrade para adicionar mais.`
+        );
+        erro.status = 409;
+        throw erro;
+      }
     }
+
+    const slug = await slugUnico(q, d.nome, d.cidade);
+
+    let novoMercado;
+    await q`SAVEPOINT apos_insercao_mercado`;
+    try {
+      [novoMercado] = await q`
+        INSERT INTO mercados (nome, email, telefone, cnpj, cep, estado, cidade, bairro, rua, descricao, slug, paleta, cor_base, cor_destaque, cor_texto, cor_icones, cor_texto_sec, plano, categorias, horario, taxa_entrega, pedido_minimo, oferece_entrega, oferece_retirada, termos_aceitos_em, termos_versao, termos_ip, asaas_wallet_id)
+        VALUES (
+          ${d.nome},
+          ${d.email},
+          ${d.telefone},
+          ${d.cnpj},
+          ${d.cep},
+          ${d.estado},
+          ${d.cidade},
+          ${d.bairro},
+          ${d.rua},
+          ${d.descricao},
+          ${slug},
+          ${d.paleta},
+          ${d.cor_base},
+          ${d.cor_destaque},
+          ${d.cor_texto},
+          ${d.cor_icones},
+          ${d.cor_texto_sec},
+          ${d.plano},
+          ${d.cats.valor},
+          ${d.horario?.valor ?? null},
+          ${Number(d.entrega?.taxa ?? 0).toFixed(2)},
+          ${Number(d.entrega?.minimo ?? 0).toFixed(2)},
+          ${d.entrega?.entrega ?? true},
+          ${d.entrega?.retirada ?? true},
+          ${d.aceite_termos ? new Date() : null},
+          ${d.aceite_termos ? VERSAO_TERMOS : ''},
+          ${d.termos_ip || ''},
+          ${d.asaas_wallet_id || null}
+        )
+        RETURNING *
+      `;
+    } catch (eInsercao) {
+      // Corrida com outro cadastro: o índice único de CNPJ/e-mail (migração
+      // 029) garante que só um INSERT passa; o perdedor reutiliza o que já
+      // existe em vez de duplicar o mercado.
+      if (eInsercao.code === '23505') {
+        await q`ROLLBACK TO SAVEPOINT apos_insercao_mercado`;
+        const jaExisteAgora = await tratarExistentes(q);
+        if (jaExisteAgora) {
+          console.warn(
+            `[mercados] corrida ao criar mercado — reutilizando ${jaExisteAgora.id_mercado} ` +
+            `(usuario=${id_usuario}, cnpj=${d.cnpj}).`
+          );
+          return { mercado: jaExisteAgora, criado: false };
+        }
+      }
+      throw eInsercao;
+    }
+
+    await q`
+      INSERT INTO usuarios_mercados (id_usuario, id_mercado, papel)
+      VALUES (${id_usuario}, ${novoMercado.id_mercado}, 'dono')
+    `;
+
+    if (d.cats.lista.length > 0) {
+      const nomesBonitos = d.cats.lista.map((c) => LABELS_CATEGORIAS[c] ?? c);
+      const linhasCategorias = await q`
+        INSERT INTO categorias (id_mercado, nome)
+        SELECT ${novoMercado.id_mercado}, UNNEST(${nomesBonitos}::text[])
+        RETURNING id_categoria
+      `;
+
+      if (linhasCategorias.length > 0) {
+        await q`
+          INSERT INTO produtos (nome, descricao, id_categoria, preco, estoque)
+          SELECT
+            'Cesta de demonstração — ' || initcap(c.nome),
+            'Produto criado automaticamente no cadastro. Edite ou apague e cadastre seus produtos reais.',
+            c.id_categoria,
+            ROUND((2 + random() * 28)::numeric, 2),
+            20 + floor(random() * 80)::int
+          FROM categorias c
+          WHERE c.id_mercado = ${novoMercado.id_mercado}
+        `;
+      }
+    }
+
+    return { mercado: novoMercado, criado: true };
+  };
+
+  const executar = typeof sql.transaction === 'function'
+    ? (fn) => sql.transaction(fn)
+    : (fn) => fn(sql); // chamador já está numa transação própria
+
+  const { mercado, criado } = await executar(criar);
+
+  if (criado) {
+    enviarNotificacao(sql, {
+      id_usuario,
+      id_mercado: mercado.id_mercado,
+      tipo: 'mercado_cadastrado',
+      titulo: 'Mercado cadastrado',
+      mensagem: `Olá! O mercado ${d.nome} foi cadastrado com sucesso no Mercadins. Acesse o painel do vendedor para cadastrar seus produtos e acompanhar os pedidos.`,
+    }).catch((err) => console.error('Falha na notificação de mercado:', err.message));
+
+    criarSubcontaDoMercado(sql, mercado).catch((err) =>
+      console.error('Falha ao criar subconta Asaas do mercado', mercado.id_mercado, ':', err.message)
+    );
+
+    // Geocodifica o endereço em segundo plano para o mapa de mercados próximos.
+    geocodificarEnderecoDoMercado(sql, mercado).catch((err) =>
+      console.error('Falha ao geocodificar mercado', mercado.id_mercado, ':', err.message)
+    );
   }
 
-  return novoMercado;
+  return mercado;
 }
 
 // Cria a subconta do vendedor no Asaas (POST /v3/accounts) e grava o
@@ -726,7 +791,7 @@ const atualizarMercado = async (req, res) => {
       return res.status(403).json({ erro: "Apenas o dono ou admin pode editar o mercado" });
 
     const [existente] = await sql`
-      SELECT id_mercado FROM mercados
+      SELECT id_mercado, cidade FROM mercados
       WHERE id_mercado = ${Number(id)}
     `;
 
@@ -749,14 +814,7 @@ const atualizarMercado = async (req, res) => {
 
     let slugAtualizado = undefined;
     if (nome?.trim()) {
-      let slug = gerarSlug(nome);
-      const slugExistente = await sql`
-        SELECT id_mercado FROM mercados WHERE slug = ${slug} AND id_mercado != ${Number(id)}
-      `;
-      if (slugExistente.length > 0) {
-        slug = `${slug}-${Date.now()}`;
-      }
-      slugAtualizado = slug;
+      slugAtualizado = await slugUnico(sql, nome, cidade ?? existente.cidade, Number(id));
     }
 
     const [mercadoAtualizado] = await sql`

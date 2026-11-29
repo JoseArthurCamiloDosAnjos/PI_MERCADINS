@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useToast } from '../../hooks/useToast';
 import { LIMITS, bloquearEspaco, sanitizePassword } from '../../hooks/useBlockEmojis';
@@ -38,6 +38,32 @@ export default function RedefinirSenha() {
   const [mostrarConfirmar, setMostrarConfirmar] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [concluido, setConcluido] = useState(false);
+  const [tokenValido, setTokenValido] = useState<null | boolean>(null);
+  const [validando, setValidando] = useState(true);
+
+  useEffect(() => {
+    async function validarToken() {
+      if (!codigo) {
+        setTokenValido(false);
+        setValidando(false);
+        return;
+      }
+      try {
+        const res = await fetch(`${BASE_URL}/api/auth/validar-token-redefinir`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codigo }),
+        });
+        const data = await res.json();
+        setTokenValido(res.ok && data.valido === true);
+      } catch {
+        setTokenValido(false);
+      } finally {
+        setValidando(false);
+      }
+    }
+    validarToken();
+  }, [codigo]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -62,6 +88,74 @@ export default function RedefinirSenha() {
     } finally {
       setSalvando(false);
     }
+  }
+
+  // Mostrar carregando enquanto valida o token
+  if (validando) {
+    return (
+      <div className="login-page">
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <div className="left">
+          <div className="left-bg" />
+          <div className="circle circle-1" />
+          <div className="circle circle-2" />
+          <div className="circle circle-3" />
+          <div className="logo-wrap">
+            <img className="logo-img" src={logoImg} alt="Logo do Mercadins"
+              title="Voltar ao início" onClick={irParaInicio}
+              onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+            <span className="logo-tagline">Seu mercado inteligente</span>
+          </div>
+        </div>
+        <div className="right">
+          <div className="form-card">
+            <div className="rs-carregando">
+              <div className="rs-spinner" />
+              <p>Validando código de recuperação...</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Token inválido ou não fornecido
+  if (tokenValido === false) {
+    return (
+      <div className="login-page">
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <div className="left">
+          <div className="left-bg" />
+          <div className="circle circle-1" />
+          <div className="circle circle-2" />
+          <div className="circle circle-3" />
+          <div className="logo-wrap">
+            <img className="logo-img" src={logoImg} alt="Logo do Mercadins"
+              title="Voltar ao início" onClick={irParaInicio}
+              onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+            <span className="logo-tagline">Seu mercado inteligente</span>
+          </div>
+        </div>
+        <div className="right">
+          <div className="form-card">
+            <div className="rs-erro">
+              <div className="rs-erro-icon">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="15" y1="9" x2="9" y2="15"/>
+                  <line x1="9" y1="9" x2="15" y2="15"/>
+                </svg>
+              </div>
+              <h1>Link inválido ou expirado</h1>
+              <p>Este link de redefinição de senha não é mais válido.</p>
+              <button type="button" className="btn btn-primary" onClick={() => navigate('/auth')}>
+                Solicitar novo código
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (

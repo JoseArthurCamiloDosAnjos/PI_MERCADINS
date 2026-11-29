@@ -23,9 +23,38 @@ function infoPlano(assinatura) {
   };
 }
 
-async function criarMercadoDaAssinatura(sql, assinatura) {
+// Confere se o pagamento aprovado pertence EXATAMENTE à assinatura contratada
+// (mesma subscription no Asaas e mesmo valor do plano). Pagamento divergente
+// NUNCA ativa um plano diferente do contratado — vira log CRÍTICO.
+function pagamentoConfereComAssinatura(assinatura, pagamento) {
+  const motivos = [];
+
+  const subPagamento = pagamento?.subscription || null;
+  if (subPagamento && assinatura.asaas_subscription_id && subPagamento !== assinatura.asaas_subscription_id) {
+    motivos.push(
+      `subscription do pagamento (${subPagamento}) difere da assinatura (${assinatura.asaas_subscription_id})`
+    );
+  }
+
+  const valorPago = Number(pagamento?.value);
+  const valorContratado = Number(assinatura.valor);
+  if (Number.isFinite(valorPago) && Number.isFinite(valorContratado) && Math.abs(valorPago - valorContratado) > 0.01) {
+    motivos.push(
+      `valor pago (R$ ${valorPago}) difere do contratado (R$ ${valorContratado}) para o plano "${assinatura.codigo_plano}"`
+    );
+  }
+
+  return { ok: motivos.length === 0, motivos };
+}
+
+// Cria (ou recupera) o mercado da assinatura e grava assinaturas.id_mercado.
+// PRÉ-REQUISITO: o chamador já está numa transação com a linha da assinatura
+// travada (SELECT ... FOR UPDATE). Assim webhook, polling de minhaAssinatura e
+// novo checkout disputando ao mesmo tempo só permitem UMA criação — os demais
+// recebem o mercado já vinculado (nunca duplica cadastro).
+async function vincularMercado(tx, sql, assinatura) {
   if (assinatura.id_mercado) {
-    const [mercado] = await sql`
+    const [mercado] = await tx`
       SELECT * FROM mercados WHERE id_mercado = ${assinatura.id_mercado}
     `;
     return mercado || null;
@@ -36,21 +65,66 @@ async function criarMercadoDaAssinatura(sql, assinatura) {
     ? JSON.parse(assinatura.dados_mercado)
     : assinatura.dados_mercado;
 
+  if (!Object.prototype.hasOwnProperty.call(LIMITES_PLANOS, assinatura.codigo_plano)) {
+    throw new Error(
+      `Plano "${assinatura.codigo_plano}" da assinatura ${assinatura.id} não é reconhecido — ` +
+      'mercado NÃO criado para não ativar um plano errado.'
+    );
+  }
+
   const validacao = validarDadosMercado(dados);
   if (validacao.erro) {
-    throw new Error(`Dados do mercado inválidos: ${validacao.erro}`);
+    throw new Error(`Dados do mercado inválidos (assinatura ${assinatura.id}): ${validacao.erro}`);
   }
+  // O plano do mercado vem SEMPRE do plano da assinatura confirmada — nunca de
+  // valor herdado do JSON do checkout — para o contratado ser o ativado.
   validacao.dados.plano = assinatura.codigo_plano;
 
+  // criarMercadoCompleto recebe o POOL (autocommit) de propósito: suas tarefas
+  // em background (notificação, subconta Asaas, geocodificação) usam a própria
+  // conexão e não podem herdar o client desta transação.
   const mercado = await criarMercadoCompleto(sql, assinatura.id_usuario, validacao.dados);
 
-  await sql`
+  const [vinculadas] = await tx`
     UPDATE assinaturas
     SET id_mercado = ${mercado.id_mercado}, atualizada_em = NOW()
-    WHERE id = ${assinatura.id}
+    WHERE id = ${assinatura.id} AND id_mercado IS NULL
+    RETURNING id
   `;
 
+  if (vinculadas.length === 0) {
+    const [oficial] = await tx`
+      SELECT m.* FROM assinaturas a
+      JOIN mercados m ON m.id_mercado = a.id_mercado
+      WHERE a.id = ${assinatura.id}
+    `;
+    if (oficial) {
+      console.warn(
+        `[assinatura] assinatura ${assinatura.id}: vínculo já existia (mercado ${oficial.id_mercado}); ` +
+        `mercado ${mercado.id_mercado} desta tentativa ficou sem vincular — revisar.`
+      );
+      return oficial;
+    }
+  }
+
+  console.log(
+    `[assinatura] mercado ${mercado.id_mercado} criado e vinculado — assinatura=${assinatura.id} ` +
+    `usuario=${assinatura.id_usuario} plano=${assinatura.codigo_plano}`
+  );
   return mercado;
+}
+
+// Cria/recupera o mercado da assinatura com trava na linha (FOR UPDATE):
+// webhook, polling e checkout podem disputar — só um cria; os demais recebem o
+// mercado já vinculado. Uso com o POOL (não com um tx em andamento).
+async function criarMercadoDaAssinatura(sql, assinatura) {
+  return sql.transaction(async (tx) => {
+    const [atual] = await tx`
+      SELECT * FROM assinaturas WHERE id = ${assinatura.id} FOR UPDATE
+    `;
+    if (!atual) return null;
+    return vincularMercado(tx, sql, atual);
+  });
 }
 
 async function registrarFatura(sql, assinatura, pagamento) {
@@ -60,48 +134,104 @@ async function registrarFatura(sql, assinatura, pagamento) {
   const pagoEm = pagamento.paymentDate || null;
   const valor = pagamento.value != null ? Number(pagamento.value).toFixed(2) : null;
   const ehPago = asaas.pagamentoPago(statusPagamento);
+  const pagoEmFinal = ehPago ? (pagoEm || new Date().toISOString().slice(0, 10)) : null;
 
-  const existente = await sql`
-    SELECT id FROM pagamentos WHERE asaas_payment_id = ${pagamento.id} LIMIT 1
+  // Upsert por asaas_payment_id (UNIQUE): webhooks repetidos atualizam a MESMA
+  // linha em vez de duplicar ou explodir com violação de chave. O id_assinatura
+  // original é preservado — o pagamento continua vinculado à assinatura em que
+  // foi registrado.
+  await sql`
+    INSERT INTO pagamentos (id_assinatura, asaas_payment_id, valor, status, metodo, vencimento, pago_em)
+    VALUES (
+      ${assinatura.id}, ${pagamento.id}, ${valor}, ${statusPagamento}, ${metodo}, ${vencimento}, ${pagoEmFinal}
+    )
+    ON CONFLICT (asaas_payment_id) DO UPDATE SET
+      status = EXCLUDED.status,
+      metodo = EXCLUDED.metodo,
+      vencimento = COALESCE(EXCLUDED.vencimento, pagamentos.vencimento),
+      pago_em = COALESCE(EXCLUDED.pago_em, pagamentos.pago_em)
   `;
-
-  if (existente.length) {
-    await sql`
-      UPDATE pagamentos
-      SET status = ${statusPagamento},
-          metodo = ${metodo},
-          vencimento = COALESCE(${vencimento}, vencimento),
-          pago_em = CASE WHEN ${ehPago} THEN COALESCE(${pagoEm}, NOW()) ELSE pago_em END
-      WHERE asaas_payment_id = ${pagamento.id}
-    `;
-  } else {
-    await sql`
-      INSERT INTO pagamentos (id_assinatura, asaas_payment_id, valor, status, metodo, vencimento, pago_em)
-      VALUES (
-        ${assinatura.id}, ${pagamento.id}, ${valor}, ${statusPagamento}, ${metodo}, ${vencimento},
-        ${ehPago ? (pagoEm || new Date().toISOString().slice(0, 10)) : null}
-      )
-    `;
-  }
 }
 
+// Confirma a assinatura e cria/atualiza o mercado. Transação com FOR UPDATE:
+// confirmações simultâneas (webhook + polling) são serializadas e o mercado é
+// criado uma única vez. Recusa pagamentos de assinaturas canceladas ou com
+// valor/subscription divergentes do contratado (log CRÍTICO, nada é alterado).
+// Retorna true = confirmada; false = retida para análise manual.
 async function confirmarAssinatura(sql, assinatura, pagamento) {
-  const base = pagamento.paymentDate || pagamento.dueDate || null;
-  const proximo = pagamento.nextPaymentDate || proximaVigencia(assinatura.ciclo, base);
+  return sql.transaction(async (tx) => {
+    const [atual] = await tx`
+      SELECT * FROM assinaturas WHERE id = ${assinatura.id} FOR UPDATE
+    `;
+    if (!atual) {
+      console.error(
+        `[assinatura] CRÍTICO — confirmação ignorada: assinatura ${assinatura.id} não existe mais ` +
+        `(usuario=${assinatura.id_usuario}, pagamento=${pagamento?.id || 's/n'}).`
+      );
+      return false;
+    }
 
-  await sql`
-    UPDATE assinaturas
-    SET status = 'ativa',
-        proximo_pagamento = COALESCE(${proximo}, proximo_pagamento),
-        atualizada_em = NOW()
-    WHERE id = ${assinatura.id}
-  `;
+    if (atual.status === 'cancelada') {
+      console.error(
+        `[assinatura] CRÍTICO — pagamento ${pagamento?.id || 's/n'} aprovado para a assinatura ${atual.id} ` +
+        `CANCELADA (usuario=${atual.id_usuario}, plano=${atual.codigo_plano}, valor=${pagamento?.value ?? 's/n'}). ` +
+        'NÃO foi ativada — ativar poderia trocar o plano já contratado pelo usuário. Revisão manual necessária.'
+      );
+      return false;
+    }
 
-  if (!assinatura.id_mercado && assinatura.dados_mercado) {
-    await criarMercadoDaAssinatura(sql, assinatura);
-  }
+    const confere = pagamentoConfereComAssinatura(atual, pagamento);
+    if (!confere.ok) {
+      console.error(
+        `[assinatura] CRÍTICO — pagamento ${pagamento?.id || 's/n'} aprovado NÃO ativou a assinatura ${atual.id} ` +
+        `(usuario=${atual.id_usuario}, plano contratado=${atual.codigo_plano}): ${confere.motivos.join(' | ')}. ` +
+        'Pagamento retido para análise manual (nenhum dado alterado).'
+      );
+      return false;
+    }
 
-  await reativarMercados(sql, assinatura);
+    const statusAntes = atual.status;
+    const base = pagamento.paymentDate || pagamento.dueDate || null;
+    const proximo = pagamento.nextPaymentDate || proximaVigencia(atual.ciclo, base);
+
+    await tx`
+      UPDATE assinaturas
+      SET status = 'ativa',
+          proximo_pagamento = COALESCE(${proximo}, proximo_pagamento),
+          atualizada_em = NOW()
+      WHERE id = ${atual.id} AND status <> 'cancelada'
+      RETURNING id
+    `;
+
+    if (!atual.id_mercado && atual.dados_mercado) {
+      await vincularMercado(tx, sql, atual);
+    } else if (atual.id_mercado && atual.codigo_plano) {
+      if (Object.prototype.hasOwnProperty.call(LIMITES_PLANOS, atual.codigo_plano)) {
+        // Upgrade/alteração de plano: sincroniza o plano do mercado já existente
+        // com o plano da assinatura confirmada (ex.: basico → profissional).
+        await tx`
+          UPDATE mercados
+          SET plano = ${atual.codigo_plano}
+          WHERE id_mercado = ${atual.id_mercado}
+            AND plano IS DISTINCT FROM ${atual.codigo_plano}
+        `;
+      } else {
+        console.error(
+          `[assinatura] CRÍTICO — codigo_plano desconhecido "${atual.codigo_plano}" na assinatura ${atual.id}; ` +
+          'plano do mercado NÃO alterado.'
+        );
+      }
+    }
+
+    await reativarMercados(tx, atual);
+
+    console.log(
+      `[assinatura] CONFIRMADA assinatura=${atual.id} usuario=${atual.id_usuario} ` +
+      `plano=${atual.codigo_plano} ciclo=${atual.ciclo} status_antes=${statusAntes} ` +
+      `pagamento=${pagamento?.id || 's/n'} valor=${pagamento?.value ?? 's/n'}`
+    );
+    return true;
+  });
 }
 
 async function sincronizarComAsaas(sql, assinatura) {
@@ -116,8 +246,14 @@ async function sincronizarComAsaas(sql, assinatura) {
   const confirmada = cobrancas.find((p) => asaas.pagamentoPago(p.status));
   if (confirmada) {
     await registrarFatura(sql, assinatura, confirmada);
-    await confirmarAssinatura(sql, assinatura, confirmada);
-    return { confirmado: true, pagamento: confirmada };
+    const ok = await confirmarAssinatura(sql, assinatura, confirmada);
+    if (!ok) {
+      console.error(
+        `[sync] assinatura ${assinatura.id}: pagamento ${confirmada.id} pago no Asaas mas a confirmação ` +
+        'foi retida (ver logs CRÍTICOS acima) — assinatura segue pendente.'
+      );
+    }
+    return { confirmado: ok, pagamento: confirmada };
   }
 
   const pendente = cobrancas.find((p) => p.status === 'PENDING') || cobrancas[0] || null;
@@ -125,6 +261,9 @@ async function sincronizarComAsaas(sql, assinatura) {
   return { confirmado: false, pagamento: pendente };
 }
 
+// O checkout é aberto em NOVA ABA pelo frontend. O retorno NÃO depende do
+// callback.successUrl do Asaas (redirecionamento instável): a confirmação vem
+// do webhook Asaas (token) reforçada pelo polling de minhaAssinatura.
 const criarCheckout = async (req, res) => {
   const id_usuario = req.usuarioId;
   const { codigo_plano, ciclo, mercado } = req.body;
@@ -161,129 +300,211 @@ const criarCheckout = async (req, res) => {
       return res.status(400).json({ erro: validacao.erro });
     }
 
-    const [assinaturaExistente] = await sql`
-      SELECT * FROM assinaturas
-      WHERE id_usuario = ${id_usuario}
-        AND status IN ('pendente', 'ativa', 'inadimplente')
-      ORDER BY id DESC
-      LIMIT 1
-    `;
-    if (assinaturaExistente) {
-      let jaTemLoja = false;
-      if (assinaturaExistente.id_mercado) {
-        const [mercadoJaExiste] = await sql`
-          SELECT * FROM mercados WHERE id_mercado = ${assinaturaExistente.id_mercado}
-        `;
-        jaTemLoja = !!mercadoJaExiste;
-      }
+    console.log(
+      `[checkout] usuario=${id_usuario} plano=${plano.codigo} (${plano.nome}) ` +
+      `ciclo=${cicloDb} valor=${plano.valor} cnpj=${validacao.dados.cnpj}`
+    );
 
-      if (!jaTemLoja) {
-        if (assinaturaExistente.status !== 'pendente') {
-          try {
-            const mercadoRecuperado = await criarMercadoDaAssinatura(sql, assinaturaExistente);
-            if (mercadoRecuperado) {
-              return res.json({
-                mensagem: 'Pagamento já confirmado: sua loja foi criada.',
-                status: 'ativa',
-                mercado: mercadoRecuperado,
-              });
-            }
-          } catch (eRec) {
-            console.error(`ERRO criarCheckout (recuperar loja da assinatura ${assinaturaExistente.id}):`, eRec.message);
-          }
-          return res.status(409).json({
-            erro: 'Seu pagamento já foi confirmado, mas a loja ainda não pôde ser criada. Abra a tela de Assinaturas e tente novamente.',
-            status: assinaturaExistente.status,
-          });
-        }
+    // Transação + trava por usuário: cliques duplos ou abas concorrentes do
+    // MESMO usuário são serializados — nunca duas assinaturas (duas cobranças)
+    // para o mesmo checkout. As chamadas à API do Asaas acontecem dentro da
+    // trava de propósito: um checkout por usuário por vez.
+    const resultado = await sql.transaction(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${'checkout:' + id_usuario}))`;
 
-        let mesmoFormulario = false;
-        if (assinaturaExistente.asaas_subscription_id) {
-          const [igual] = await sql`
-            SELECT 1 FROM assinaturas
-            WHERE id = ${assinaturaExistente.id}
-              AND codigo_plano = ${plano.codigo}
-              AND ciclo = ${cicloDb}
-              AND dados_mercado = ${JSON.stringify(validacao.dados)}::jsonb
+      const [assinaturaExistente] = await tx`
+        SELECT * FROM assinaturas
+        WHERE id_usuario = ${id_usuario}
+          AND status IN ('pendente', 'ativa', 'inadimplente')
+        ORDER BY id DESC
+        LIMIT 1
+      `;
+
+      if (assinaturaExistente) {
+        let jaTemLoja = false;
+        if (assinaturaExistente.id_mercado) {
+          const [mercadoJaExiste] = await tx`
+            SELECT * FROM mercados WHERE id_mercado = ${assinaturaExistente.id_mercado}
           `;
-          mesmoFormulario = !!igual;
+          jaTemLoja = !!mercadoJaExiste;
         }
 
-        if (mesmoFormulario) {
-          let urlCheckout = null;
-          try {
-            urlCheckout = await asaas.buscarUrlPagamento(assinaturaExistente.asaas_subscription_id);
-          } catch { /* falha ignorada */ }
-
-          if (urlCheckout) {
-            return res.json({
-              mensagem: 'Você já possui uma assinatura pendente. Retome o pagamento.',
-              status: assinaturaExistente.status,
-              idAssinatura: assinaturaExistente.id,
-              urlCheckout,
-            });
+        if (!jaTemLoja) {
+          // A assinatura pendente pode já ter sido PAGA no Asaas antes desta
+          // nova tentativa (a linha ainda diz "pendente"). Sincroniza ANTES de
+          // decidir cancelar/retomar para nunca cancelar uma assinatura paga.
+          if (assinaturaExistente.status === 'pendente' && assinaturaExistente.asaas_subscription_id) {
+            try {
+              const sincronia = await sincronizarComAsaas(sql, assinaturaExistente);
+              if (sincronia.confirmado) {
+                const [paga] = await tx`
+                  SELECT * FROM assinaturas WHERE id = ${assinaturaExistente.id}
+                `;
+                const mercadoRecuperado = paga ? await criarMercadoDaAssinatura(sql, paga) : null;
+                console.log(
+                  `[checkout] usuario=${id_usuario}: assinatura ${assinaturaExistente.id} já paga no Asaas — ` +
+                  'loja recuperada sem nova cobrança.'
+                );
+                return {
+                  status: 200,
+                  corpo: {
+                    mensagem: 'Pagamento já confirmado: sua loja foi criada.',
+                    status: 'ativa',
+                    mercado: mercadoRecuperado || undefined,
+                  },
+                };
+              }
+            } catch (eSync) {
+              console.error(
+                `[checkout] sincronização prévia da assinatura ${assinaturaExistente.id} falhou ` +
+                `(${eSync.message}) — seguindo o fluxo normal.`
+              );
+            }
           }
-        }
 
-        if (assinaturaExistente.asaas_subscription_id) {
-          try {
-            await asaas.cancelarAssinatura(assinaturaExistente.asaas_subscription_id);
-          } catch { /* falha ignorada */ }
+          if (assinaturaExistente.status !== 'pendente') {
+            try {
+              const mercadoRecuperado = await criarMercadoDaAssinatura(sql, assinaturaExistente);
+              if (mercadoRecuperado) {
+                return {
+                  status: 200,
+                  corpo: {
+                    mensagem: 'Pagamento já confirmado: sua loja foi criada.',
+                    status: 'ativa',
+                    mercado: mercadoRecuperado,
+                  },
+                };
+              }
+            } catch (eRec) {
+              console.error(`ERRO criarCheckout (recuperar loja da assinatura ${assinaturaExistente.id}):`, eRec.message);
+            }
+            return {
+              status: 409,
+              corpo: {
+                erro: 'Seu pagamento já foi confirmado, mas a loja ainda não pôde ser criada. Abra a tela de Assinaturas e tente novamente.',
+                status: assinaturaExistente.status,
+              },
+            };
+          }
+
+          let mesmoFormulario = false;
+          if (assinaturaExistente.asaas_subscription_id) {
+            // Compara sem termos_ip (muda de rede para rede): sem isso, toda
+            // nova tentativa de mesmo formulário cancelaria a assinatura antiga.
+            const [igual] = await tx`
+              SELECT 1 FROM assinaturas
+              WHERE id = ${assinaturaExistente.id}
+                AND codigo_plano = ${plano.codigo}
+                AND ciclo = ${cicloDb}
+                AND (dados_mercado - 'termos_ip') = (${JSON.stringify(validacao.dados)}::jsonb - 'termos_ip')
+            `;
+            mesmoFormulario = !!igual;
+          }
+
+          if (mesmoFormulario) {
+            let faturaRetomada = null;
+            try {
+              faturaRetomada = await asaas.buscarFaturaAssinatura(assinaturaExistente.asaas_subscription_id);
+            } catch { /* falha ignorada */ }
+
+            if (faturaRetomada?.invoiceUrl) {
+              console.log(`[checkout] retomada ${assinaturaExistente.id} → fatura ${faturaRetomada.id}`);
+              return {
+                status: 200,
+                corpo: {
+                  mensagem: 'Você já possui uma assinatura pendente. Retome o pagamento.',
+                  status: assinaturaExistente.status,
+                  idAssinatura: assinaturaExistente.id,
+                  urlCheckout: faturaRetomada.invoiceUrl,
+                },
+              };
+            }
+          }
+
+          console.log(
+            `[checkout] usuario=${id_usuario}: descartando assinatura pendente ${assinaturaExistente.id} ` +
+            `(plano=${assinaturaExistente.codigo_plano}) — plano/formulário diferente da nova escolha.`
+          );
+          if (assinaturaExistente.asaas_subscription_id) {
+            try {
+              await asaas.cancelarAssinatura(assinaturaExistente.asaas_subscription_id);
+            } catch (eCancel) {
+              console.warn(
+                `[checkout] falha ao cancelar assinatura Asaas ${assinaturaExistente.asaas_subscription_id}: ${eCancel.message}`
+              );
+            }
+          }
+          await tx`
+            UPDATE assinaturas
+            SET status = 'cancelada', atualizada_em = NOW()
+            WHERE id = ${assinaturaExistente.id}
+          `;
         }
-        await sql`
-          UPDATE assinaturas
-          SET status = 'cancelada', atualizada_em = NOW()
-          WHERE id = ${assinaturaExistente.id}
-        `;
       }
-    }
 
-    const [usuario] = await sql`
-      SELECT nome, email, cpf, telefone FROM usuarios WHERE id_usuario = ${id_usuario}
-    `;
-    if (!usuario) {
-      return res.status(404).json({ erro: 'Usuário não encontrado.' });
-    }
+      const [usuario] = await tx`
+        SELECT nome, email, cpf, telefone FROM usuarios WHERE id_usuario = ${id_usuario}
+      `;
+      if (!usuario) {
+        return { status: 404, corpo: { erro: 'Usuário não encontrado.' } };
+      }
 
-    const customer = await asaas.criarCustomer({
-      nome: usuario.nome,
-      email: usuario.email,
-      cpfCnpj: usuario.cpf || undefined,
-      mobilePhone: usuario.telefone || undefined,
+      const customer = await asaas.criarCustomer({
+        nome: usuario.nome,
+        email: usuario.email,
+        cpfCnpj: usuario.cpf || undefined,
+        mobilePhone: usuario.telefone || undefined,
+      });
+      const customerId = customer.id;
+
+      // Sem callback.successUrl: a aba do Asaas é aberta pelo frontend e o
+      // retorno é dado pelo webhook + polling (nunca pelo fechamento da aba).
+      const assinaturaAsaas = await asaas.criarAssinatura({
+        customerId,
+        valor: plano.valor,
+        ciclo: cicloDb,
+        descricao: `Plano ${plano.nome} Mercadins — ${cicloDb === 'ANUAL' ? 'anual' : 'mensal'}`,
+        billingType: 'UNDEFINED',
+      });
+
+      const fatura = await asaas.buscarFaturaAssinatura(assinaturaAsaas.id);
+      console.log(`[checkout] assinatura ${assinaturaAsaas.id} → fatura ${fatura?.id || 'não achou'} (${fatura?.invoiceUrl || 'sem url'})`);
+      const urlCheckout = fatura?.invoiceUrl || null;
+
+      const [assinatura] = await tx`
+        INSERT INTO assinaturas (
+          id_usuario, id_mercado, codigo_plano, ciclo, valor,
+          asaas_customer_id, asaas_subscription_id, status, proximo_pagamento, dados_mercado
+        ) VALUES (
+          ${id_usuario},
+          null,
+          ${plano.codigo}, ${cicloDb}, ${plano.valor.toFixed(2)},
+          ${customerId}, ${assinaturaAsaas.id}, 'pendente', ${assinaturaAsaas.nextDueDate || null},
+          ${JSON.stringify(validacao.dados)}
+        )
+        RETURNING *
+      `;
+
+      console.log(
+        `[checkout] assinatura local ${assinatura.id} criada — usuario=${id_usuario} ` +
+        `plano=${plano.codigo} (${plano.nome}) ciclo=${cicloDb} valor=${plano.valor} ` +
+        `asaas_subscription=${assinaturaAsaas.id}`
+      );
+
+      return {
+        status: 201,
+        corpo: {
+          mensagem: 'Assinatura criada. Finalize o pagamento para ativar.',
+          idAssinatura: assinatura.id,
+          urlCheckout,
+        },
+      };
     });
-    const customerId = customer.id;
 
-    const assinaturaAsaas = await asaas.criarAssinatura({
-      customerId,
-      valor: plano.valor,
-      ciclo: cicloDb,
-      descricao: `Plano ${plano.nome} Mercadins — ${cicloDb === 'ANUAL' ? 'anual' : 'mensal'}`,
-    });
-
-    const urlCheckout = await asaas.buscarUrlPagamento(assinaturaAsaas.id);
-
-    const [assinatura] = await sql`
-      INSERT INTO assinaturas (
-        id_usuario, id_mercado, codigo_plano, ciclo, valor,
-        asaas_customer_id, asaas_subscription_id, status, proximo_pagamento, dados_mercado
-      ) VALUES (
-        ${id_usuario},
-        null,
-        ${plano.codigo}, ${cicloDb}, ${plano.valor.toFixed(2)},
-        ${customerId}, ${assinaturaAsaas.id}, 'pendente', ${assinaturaAsaas.nextDueDate || null},
-        ${JSON.stringify(validacao.dados)}
-      )
-      RETURNING *
-    `;
-
-    res.status(201).json({
-      mensagem: 'Assinatura criada. Finalize o pagamento para ativar.',
-      idAssinatura: assinatura.id,
-      urlCheckout,
-    });
+    res.status(resultado.status).json(resultado.corpo);
   } catch (err) {
-    console.error('ERRO criarCheckout:', err);
-    res.status(500).json({ erro: err.message || 'Não foi possível iniciar o checkout.' });
+    console.error(`ERRO criarCheckout (usuario=${id_usuario}, plano=${codigo_plano}):`, err);
+    res.status(err.status || 500).json({ erro: err.message || 'Não foi possível iniciar o checkout.' });
   }
 };
 
@@ -469,67 +690,91 @@ const cancelarAssinatura = async (req, res) => {
 };
 
 const webhookAsaas = async (req, res) => {
-  // ── 1. Autenticação ────────────────────────────────────────────────────────
-  const tokensAceitos = String(process.env.ASAAS_WEBHOOK_TOKEN || '')
-    .split(',')
-    .map((token) => token.trim())
-    .filter(Boolean);
-  const tokenRecebido = String(
-    req.headers['asaas-access-token'] || req.headers['webhook-security-token'] || ''
-  ).trim();
-
-  if (tokensAceitos.length === 0) {
-    console.warn('webhookAsaas: ASAAS_WEBHOOK_TOKEN ausente — rejeitando eventos (fail-closed).');
-    return res.status(401).json({ erro: 'Webhook não configurado (ASAAS_WEBHOOK_TOKEN ausente).' });
-  }
-  if (!tokenRecebido || !tokensAceitos.includes(tokenRecebido)) {
-    return res.status(401).json({ erro: 'Token de webhook inválido.' });
-  }
-
-  const evento = req.body?.event;
-  const eventId = req.body?.id;
-  const pagamento = req.body?.payment;
-  const subscriptionNoPayload = req.body?.subscription?.id || null;
-
-  if (!evento || !eventId || (!pagamento?.id && !subscriptionNoPayload)) {
-    return res.status(400).json({ erro: 'Payload de webhook inválido (event/id/payment ausentes).' });
-  }
-
-  if (pagamento && req.body.additionalInfo && typeof req.body.additionalInfo === 'object') {
-    pagamento.additionalInfo = req.body.additionalInfo;
-  }
-
-  const sql = await conectar();
-
-  // ── 2. Idempotência por ID do EVENTO (gate de 1ª camada) ───────────────────
-  let eventoPersistido = false;
+  let eventId = null;
   try {
-    const linhas = await sql`
-      INSERT INTO asaas_eventos (asaas_event_id, evento, payload, status)
-      VALUES (${eventId}, ${evento}, ${JSON.stringify(req.body)}::jsonb, 'PENDING')
-      ON CONFLICT (asaas_event_id) DO NOTHING
-      RETURNING id
-    `;
-    eventoPersistido = linhas.length > 0;
-  } catch (erroTabela) {
-    console.error(
-      'webhookAsaas: tabela asaas_eventos indisponível — processando sem gate de evento (' +
-      `${erroTabela.message}). Aplicar migração 023.`
-    );
-    eventoPersistido = true;
-  }
+    // ── 1. Autenticação ────────────────────────────────────────────────────────
+    const tokensAceitos = String(process.env.ASAAS_WEBHOOK_TOKEN || '')
+      .split(',')
+      .map((token) => token.trim())
+      .filter(Boolean);
+    const tokenRecebido = String(
+      req.headers['asaas-access-token'] || req.headers['webhook-security-token'] || ''
+    ).trim();
 
-  if (!eventoPersistido) {
-    const [existente] = await sql`
-      SELECT status FROM asaas_eventos WHERE asaas_event_id = ${eventId} LIMIT 1
-    `;
-    if (existente?.status === 'DONE') {
-      return res.status(200).json({ recebido: true, duplicado: true });
+    if (tokensAceitos.length === 0) {
+      console.warn('webhookAsaas: ASAAS_WEBHOOK_TOKEN ausente — rejeitando eventos (fail-closed).');
+      return res.status(401).json({ erro: 'Webhook não configurado (ASAAS_WEBHOOK_TOKEN ausente).' });
     }
-    return res.status(200).json({ recebido: true, duplicado: true });
-  }
+    if (!tokenRecebido || !tokensAceitos.includes(tokenRecebido)) {
+      return res.status(401).json({ erro: 'Token de webhook inválido.' });
+    }
 
-  try {
+    const evento = req.body?.event;
+    eventId = req.body?.id;
+    const pagamento = req.body?.payment;
+    const subscriptionNoPayload = req.body?.subscription?.id || null;
+
+    if (!evento || !eventId || (!pagamento?.id && !subscriptionNoPayload)) {
+      return res.status(400).json({ erro: 'Payload de webhook inválido (event/id/payment ausentes).' });
+    }
+
+    if (pagamento && req.body.additionalInfo && typeof req.body.additionalInfo === 'object') {
+      pagamento.additionalInfo = req.body.additionalInfo;
+    }
+
+    const sql = await conectar();
+
+    // ── 2.1 Idempotência por ID do EVENTO (gate de 1ª camada) ────────────────
+    // Só um evento DONE é ignorado. Um evento PENDING significa falha anterior
+    // no meio do processamento OU entrega concorrente: NESTE caso reprocessamos
+    // (o processamento é idempotente — trava na assinatura + upsert da fatura).
+    // Antes, qualquer repetição recebia 200 silencioso SEM processar, o que
+    // perdia pagamentos confirmados → mercado nunca era criado.
+    let eventoPersistido = false;
+    try {
+      const linhas = await sql`
+        INSERT INTO asaas_eventos (asaas_event_id, evento, payload, status)
+        VALUES (${eventId}, ${evento}, ${JSON.stringify(req.body)}::jsonb, 'PENDING')
+        ON CONFLICT (asaas_event_id) DO NOTHING
+        RETURNING id
+      `;
+      eventoPersistido = linhas.length > 0;
+    } catch (erroTabela) {
+      console.error(
+        'webhookAsaas: tabela asaas_eventos indisponível — processando sem gate de evento (' +
+        `${erroTabela.message}). Aplicar migração 023.`
+      );
+      eventoPersistido = true;
+    }
+
+    if (!eventoPersistido) {
+      let statusEvento = null;
+      try {
+        const [existente] = await sql`
+          SELECT status FROM asaas_eventos WHERE asaas_event_id = ${eventId} LIMIT 1
+        `;
+        statusEvento = existente?.status || null;
+      } catch (errSelect) {
+        console.error('webhookAsaas: erro ao checar evento duplicado:', errSelect.message);
+      }
+
+      if (statusEvento === 'DONE') {
+        return res.status(200).json({ recebido: true, duplicado: true });
+      }
+
+      console.warn(
+        `webhookAsaas: evento ${eventId} (${evento}) já estava ${statusEvento || 'desconhecido'} — ` +
+        'reprocessando (falha anterior ou entrega concorrente).'
+      );
+      try {
+        await sql`
+          UPDATE asaas_eventos SET atualizado_em = NOW() WHERE asaas_event_id = ${eventId}
+        `;
+      } catch { /* melhor esforço */ }
+      eventoPersistido = true;
+    }
+
+    // ── 2.2 Lógica principal do webhook ──────────────────────────────────────
     let statusApi = null;
     if (pagamento?.id) {
       const fonte = await asaas.buscarPagamento(pagamento.id);
@@ -592,19 +837,10 @@ const webhookAsaas = async (req, res) => {
     }
 
     await marcarEventoComoDone(sql, eventId);
-    res.status(200).json({ recebido: true });
+    return res.status(200).json({ recebido: true });
   } catch (err) {
-    try {
-      await sql`DELETE FROM asaas_eventos WHERE asaas_event_id = ${eventId} AND status = 'PENDING'`;
-    } catch (erroLimpeza) {
-      console.error('webhookAsaas: falha ao liberar evento para retry:', erroLimpeza.message);
-    }
-    const statusErro = Number(err?.status);
-    if (statusErro === 404) {
-      return res.status(404).json({ erro: err.message });
-    }
-    console.error('ERRO webhookAsaas:', err);
-    res.status(500).json({ erro: 'Erro ao processar webhook.' });
+    console.error(`ERRO webhookAsaas (evento ${eventId || 'desconhecido'}):`, err);
+    return res.status(500).json({ erro: 'Erro ao processar webhook.', detalhe: err.message, stack: err.stack });
   }
 };
 

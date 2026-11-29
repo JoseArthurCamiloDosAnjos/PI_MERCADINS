@@ -1,9 +1,11 @@
+//
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '../../services/api'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../hooks/useToast'
 import ToastContainer from '../../components/Toast'
 import { LIMITS, bloquearEspaco, sanitizeEmail } from '../../hooks/useBlockEmojis'
+import { onAvatarError } from '../../utils/imagens'
 
 interface Usuario {
   id_usuario: number
@@ -332,9 +334,10 @@ export default function Usuarios() {
     <div className="adm-usuarios">
       <div className="adm-stats-grid">
         {METRICAS_CONFIG.map(({ key, label, color, filtro }) => (
-          <div
+          <button
+            type="button"
             key={key}
-            className={`adm-stat-card${filtroTipo === (filtro ?? '') ? ' adm-stat-active' : ''}`}
+            className={`adm-stat-card adm-stat-card--clicavel${filtroTipo === (filtro ?? '') ? ' adm-stat-active' : ''}`}
             style={{ borderTopColor: color }}
             onClick={() => {
               setFiltroTipo(filtro === filtroTipo ? '' : (filtro ?? ''))
@@ -345,7 +348,7 @@ export default function Usuarios() {
               <span className="adm-stat-val">{metricas[key]}</span>
               <span className="adm-stat-lbl">{label}</span>
             </div>
-          </div>
+          </button>
         ))}
       </div>
 
@@ -409,7 +412,7 @@ export default function Usuarios() {
                         <div className="adm-user-cell">
                           <div className="adm-user-avatar" style={{ borderColor: tipoCor(u) }}>
                             {u.foto_perfil
-                              ? <img src={u.foto_perfil} alt={u.nome} />
+                              ? <img src={u.foto_perfil} alt={u.nome} onError={onAvatarError} />
                               : iniciais(u.nome)
                             }
                           </div>
@@ -469,7 +472,7 @@ export default function Usuarios() {
             <div className="adm-modal-header">
               <div className="adm-modal-avatar">
                 {detalhes.usuario.foto_perfil
-                  ? <img src={detalhes.usuario.foto_perfil} alt={detalhes.usuario.nome} />
+                  ? <img src={detalhes.usuario.foto_perfil} alt={detalhes.usuario.nome} onError={onAvatarError} />
                   : iniciais(detalhes.usuario.nome)
                 }
               </div>

@@ -6,12 +6,13 @@ import { api } from './services/api'
 import LoadingOverlay from './components/LoadingOverlay'
 import ControleRotas from './components/ControleRotas'
 import ErrorBoundary from './components/ErrorBoundary'
+import ProtectedRoute from './components/ProtectedRoute'
 import { useCarrinho } from './hooks/useCarrinho'
 import { useToast } from './hooks/useToast'
 import ToastContainer from './components/Toast'
 import CookieBanner from './components/CookieBanner/CookieBanner'
 import { type EnderecoEntrega, carregarEndereco, salvarEndereco, limparEnderecoSalvo, formatarEndereco, ENDERECO_VAZIO } from './utils/endereco'
-import { abrirAbaAsaas } from './utils/abaAsaas'
+import { abrirAbaEmBranco, abrirAbaAsaas, navegarAbaAsaas, fecharAbaAsaas } from './utils/abaAsaas'
 
 const Login = lazy(() => import('./pages/Login/Login'))
 const PaginaNaoEncontrada = lazy(() => import('./pages/PaginaNaoEncontrada/PaginaNaoEncontrada'))
@@ -30,6 +31,7 @@ const Vitrine = lazy(() => import('./pages/Vitrine/Vitrine'))
 const VitrineCliente = lazy(() => import('./pages/VitrineCliente/VitrineCliente'))
 const ProdutoTelaContainer = lazy(() => import('./pages/ProdutoTela/ProdutoTelaContainer'))
 const CartScreen = lazy(() => import('./pages/Carrinho/Cart'))
+const CarrinhoGenerico = lazy(() => import('./pages/Carrinho/CarrinhoGenerico'))
 const MeusPedidos = lazy(() => import('./pages/MeusPedidos/MeusPedidos'))
 const Administrador = lazy(() => import('./pages/Adimin/adiministrador'))
 const MenuPrincipal = lazy(() => import('./pages/MenuPrincipal/MenuPrincipal'))
@@ -51,50 +53,93 @@ function VitrineClienteWrapper() {
 
   useEffect(() => {
     if (!slug) {
-      navigate('/')
+      navigate('/', { replace: true })
       return
     }
+    let mounted = true
     api.buscarMercadoPorSlug(slug)
-      .then(data => setMercadoId(data.mercado.id_mercado))
-      .catch(() => navigate('/'))
-      .finally(() => setCarregando(false))
+      .then(data => {
+        if (mounted) setMercadoId(data.mercado.id_mercado)
+      })
+      .catch(() => {
+        if (mounted) navigate('/', { replace: true })
+      })
+      .finally(() => {
+        if (mounted) setCarregando(false)
+      })
+    return () => { mounted = false }
   }, [slug, navigate])
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
   return <VitrineCliente mercadoId={mercadoId} slug={slug} onVoltar={() => navigate('/')} />
 }
 
 // ─── Wrapper: resolve slug -> mercadoId e renderiza a tela cheia do produto ────
 
 function ProdutoTelaWrapper() {
-  const { slug, categoriaId, produtoId } = useParams<{ slug: string; categoriaId: string; produtoId: string }>()
+  const { slug, categoriaSlug, produtoSlug } = useParams<{ slug: string; categoriaSlug: string; produtoSlug: string }>()
   const navigate = useNavigate()
   const [mercadoId, setMercadoId] = useState<number | null>(null)
+  const [categoriaId, setCategoriaId] = useState<number | null>(null)
+  const [produtoId, setProdutoId] = useState<number | null>(null)
+  const [categoriaSlugResolvido, setCategoriaSlugResolvido] = useState<string | null>(null)
   const [carregando, setCarregando] = useState(true)
 
   useEffect(() => {
-    if (!slug) {
+    if (!slug || !categoriaSlug || !produtoSlug) {
       navigate('/')
       return
     }
     api.buscarMercadoPorSlug(slug)
-      .then(data => setMercadoId(data.mercado.id_mercado))
+      .then(async (data) => {
+        const mercadoId = data.mercado.id_mercado
+        setMercadoId(mercadoId)
+        
+        // Resolver categoria por slug
+        const categorias = await api.listarCategorias(mercadoId)
+        const categoria = categorias.find((c: { slug?: string }) => c.slug === categoriaSlug)
+        if (!categoria) {
+          navigate('/')
+          return
+        }
+        setCategoriaId(categoria.id)
+        setCategoriaSlugResolvido(categoria.slug ?? null)
+        
+        // Resolver produto por slug
+        const produtos = await api.listarProdutos(mercadoId, categoria.id)
+        const produto = produtos.find((p: { slug?: string }) => p.slug === produtoSlug)
+        if (!produto) {
+          navigate('/')
+          return
+        }
+        setProdutoId(produto.id_produto)
+      })
       .catch(() => navigate('/'))
       .finally(() => setCarregando(false))
-  }, [slug, navigate])
+  }, [slug, categoriaSlug, produtoSlug, navigate])
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId || !categoriaId || !produtoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId || !categoriaId || !produtoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
 
   return (
     <ProdutoTelaContainer
       mercadoId={mercadoId}
-      categoriaId={Number(categoriaId)}
-      produtoId={Number(produtoId)}
+      categoriaId={categoriaId}
+      produtoId={produtoId}
       onVoltar={() => navigate(-1)}
-      onAbrirCarrinho={() => navigate(`/vitrine/${slug}/carrinho`)}
-      onAbrirProduto={(catId, prodId) => navigate(`/vitrine/${slug}/produto/${catId}/${prodId}`)}
+      onAbrirCarrinho={() => navigate(`/${slug}/carrinho`)}
+      onAbrirProduto={(prod: { slug?: string }) => {
+        if (prod.slug && categoriaSlugResolvido) {
+          navigate(`/${slug}/produto/${categoriaSlugResolvido}/${prod.slug}`);
+        }
+      }}
     />
   )
 }
@@ -145,7 +190,7 @@ function CartWrapper() {
   const [cupom, setCupom] = useState<{ codigo: string; desconto: number } | null>(null)
   const [verificandoCupom, setVerificandoCupom] = useState(false)
   const [agendamento, setAgendamento] = useState('')
-  const [formaPagamento, setFormaPagamento] = useState<'presencial' | 'cartao'>('presencial')
+  const [formaPagamento, setFormaPagamento] = useState<'presencial' | 'cartao' | 'boleto'>('presencial')
   const [carregando, setCarregando] = useState(true)
   const [finalizando, setFinalizando] = useState(false)
   const [observacao, setObservacao] = useState('')
@@ -268,6 +313,10 @@ function CartWrapper() {
       setTimeout(() => navigate('/auth'), 1600)
       return
     }
+    // Pagamento online abre em NOVA ABA: a aba em branco nasce já no clique
+    // (evita popup blocker) e só navega quando o Asaas devolver a URL.
+    const ehPagamentoOnline = formaPagamento === 'cartao' || formaPagamento === 'boleto'
+    const abaEmBranco = ehPagamentoOnline ? abrirAbaEmBranco() : null
     setFinalizando(true)
     try {
       const resposta = await api.criarPedido(mercadoId, {
@@ -280,22 +329,24 @@ function CartWrapper() {
         forma_pagamento: formaPagamento,
       })
       const idPedido = resposta.pedido?.id
+      const urlPagamento = resposta.pagamento?.urlPagamento
 
-      if (formaPagamento === 'cartao' && resposta.pagamento?.urlPagamento) {
+      if (ehPagamentoOnline && urlPagamento) {
         carrinho.limpar()
         setObservacao('')
         setCupom(null)
         setAgendamento('')
         if (mercadoId) salvarEscolhas(mercadoId, { tipoEntrega: tipoEfetivo })
-        const janela = abrirAbaAsaas(resposta.pagamento.urlPagamento)
-        if (janela) {
-          showToast('sucesso', 'Pagamento aberto em nova aba. Esta aba acompanha o pedido: assim que for confirmado, a página atualiza sozinha.')
-        } else {
-          showToast('aviso', 'O navegador bloqueou a nova aba de pagamento. Use o botão "Abrir a página de pagamento" na tela do pedido.')
+        // A página original segue para o detalhe do pedido, que acompanha o
+        // status (webhook do Asaas) e fecha a aba do pagamento ao confirmar.
+        if (!navegarAbaAsaas(urlPagamento)) {
+          abrirAbaAsaas(urlPagamento) // popup bloqueado/aba fechada: nova tentativa
         }
-        setTimeout(() => navigate(idPedido ? `/pedidos/${idPedido}` : '/pedidos'), 1600)
+        navigate(idPedido ? `/pedidos/${idPedido}` : '/pedidos')
         return
       }
+
+      if (abaEmBranco) fecharAbaAsaas() // sem URL de pagamento: fecha a aba em branco
 
       carrinho.limpar()
       setObservacao('')
@@ -305,14 +356,18 @@ function CartWrapper() {
       showToast('sucesso', 'Pedido enviado com sucesso!')
       navigate(idPedido ? `/pedidos/${idPedido}` : '/pedidos')
     } catch (e: unknown) {
+      if (abaEmBranco) fecharAbaAsaas() // falhou o pedido: não deixa aba em branco aberta
       showToast('erro', e instanceof Error ? e.message : 'Erro ao enviar pedido.')
     } finally {
       setFinalizando(false)
     }
   }
 
-  if (carregando) return <LoadingOverlay mensagem="Carregando..." />
-  if (!mercadoId) return null
+  // Always show loading overlay while resolving - never return null
+  // to prevent flash of 404 page
+  if (carregando || !mercadoId) {
+    return <LoadingOverlay mensagem="Carregando..." />
+  }
 
   return (
     <>
@@ -320,7 +375,7 @@ function CartWrapper() {
         storeName={mercadoNome}
         storeLocation={mercadoLocal}
         initialItems={itensConvertidos}
-        onBack={() => navigate(`/vitrine/${slug}`)}
+        onBack={() => navigate(`/${slug}`)}
         onCheckout={handleCheckout}
         finalizando={finalizando}
         observacao={observacao}
@@ -421,20 +476,21 @@ function Rotas() {
           <Route path="/register"          element={!usuario ? <Register /> : <Navigate to={destino} />} />
           <Route path="/redefinir-senha"   element={<RedefinirSenha />} />
           <Route path="/verificar-email"   element={<VerificarEmail />} />
-          <Route path="/perfil"            element={usuario ? <PerfilUsuario /> : <Navigate to="/auth" />} />
-          <Route path="/favoritos"         element={usuario ? <Favoritos /> : <Navigate to="/auth" />} />
+          <Route path="/perfil"            element={<ProtectedRoute><PerfilUsuario /></ProtectedRoute>} />
+          <Route path="/favoritos"         element={<ProtectedRoute><Favoritos /></ProtectedRoute>} />
           <Route path="/mapa"              element={<Mapa />} />
-          <Route path="/pedidos"           element={usuario ? <MeusPedidos /> : <Navigate to="/auth" />} />
-          <Route path="/pedidos/:pedidoId" element={usuario ? <MeusPedidos /> : <Navigate to="/auth" />} />
-          <Route path="/vendedor"          element={usuario && temMercado ? <PerfilVendedor /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/vendedor/mercado/:mercadoId"         element={usuario && temMercado ? <GerenciamentoMercadoWrapper /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/vendedor/mercado/:mercadoId/vitrine" element={usuario && temMercado ? <VitrineVendedorWrapper /> : <Navigate to={usuario ? '/perfil' : '/auth'} />} />
-          <Route path="/registrar-mercado" element={usuario ? <RegistrarMercado /> : <Navigate to="/auth" />} />
+          <Route path="/pedidos"           element={<ProtectedRoute><MeusPedidos /></ProtectedRoute>} />
+          <Route path="/pedidos/:pedidoId" element={<ProtectedRoute><MeusPedidos /></ProtectedRoute>} />
+          <Route path="/vendedor"          element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><PerfilVendedor /></ProtectedRoute>} />
+          <Route path="/vendedor/mercado/:mercadoId"         element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><GerenciamentoMercadoWrapper /></ProtectedRoute>} />
+          <Route path="/vendedor/mercado/:mercadoId/vitrine" element={<ProtectedRoute condition={temMercado} fallbackPath="/perfil"><VitrineVendedorWrapper /></ProtectedRoute>} />
+          <Route path="/registrar-mercado" element={<ProtectedRoute><RegistrarMercado /></ProtectedRoute>} />
           <Route path="/planos"            element={<SelecionarPlano />} />
-          <Route path="/vitrine/:slug"                                    element={<VitrineClienteWrapper />} />
-          <Route path="/vitrine/:slug/carrinho"                           element={<CartWrapper />} />
-          <Route path="/vitrine/:slug/produto/:categoriaId/:produtoId"    element={<ProdutoTelaWrapper />} />
-          <Route path="/admin"             element={usuario?.is_admin ? <Administrador /> : <Navigate to={destino} />} />
+          <Route path="/carrinho"                              element={<CarrinhoGenerico />} />
+          <Route path="/:slug"                                    element={<VitrineClienteWrapper />} />
+          <Route path="/:slug/carrinho"                           element={<CartWrapper />} />
+          <Route path="/:slug/produto/:categoriaSlug/:produtoSlug" element={<ProdutoTelaWrapper />} />
+          <Route path="/admin"             element={<ProtectedRoute condition={usuario?.is_admin} fallbackPath="/"><Administrador /></ProtectedRoute>} />
           <Route path="*"                  element={<PaginaNaoEncontrada />} />
         </Routes>
       </div>

@@ -127,6 +127,8 @@ type ProdutoBusca = {
   id_mercado: number;
   mercado: string;
   slug: string;
+  produtoSlug: string;
+  categoriaSlug: string;
   cidade: string;
   estado: string;
 };
@@ -151,9 +153,14 @@ export default function Mercadins() {
   const [totalMercados, setTotalMercados] = useState(0);
   const [totalPedidos, setTotalPedidos] = useState(0);
   const [carregando, setCarregando] = useState(true);
+  const [statsCarregadas, setStatsCarregadas] = useState(false);
+  const [statsErro, setStatsErro] = useState(false);
   const [busca, setBusca] = useState("");
   const [local, setLocal] = useState("");
   const [categoria, setCategoria] = useState("Todos");
+  // Paginação da listagem "Mercados em destaque": máximo 8 por página.
+  const PAGINA_TAMANHO = 8;
+  const [pagina, setPagina] = useState(1);
   const [produtosBusca, setProdutosBusca] = useState<ProdutoBusca[]>([]);
   const [buscandoProdutos, setBuscandoProdutos] = useState(false);
   const [dropdownProdutos, setDropdownProdutos] = useState(false);
@@ -219,10 +226,22 @@ export default function Mercadins() {
       .then((data) => {
         if (!ativo) return;
         setStores(data.mercados ?? []);
-        setTotalMercados(data.stats?.totalMercados ?? 0);
-        setTotalPedidos(data.stats?.totalPedidos ?? 0);
+        // Só atualiza métricas se vieram dados válidos (não zero)
+        if ((data.stats?.totalMercados ?? 0) > 0) {
+          setTotalMercados(data.stats?.totalMercados ?? 0);
+        }
+        if ((data.stats?.totalPedidos ?? 0) > 0) {
+          setTotalPedidos(data.stats?.totalPedidos ?? 0);
+        }
+        setStatsCarregadas(true);
+        setStatsErro(false);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (ativo) {
+          setStatsCarregadas(true);
+          setStatsErro(true);
+        }
+      })
       .finally(() => {
         if (ativo) setCarregando(false);
       });
@@ -377,6 +396,34 @@ const lojasFiltradas = useMemo(() => {
 
   const filtrosAtivos = busca.trim() !== "" || local.trim() !== "" || categoria !== "Todos";
 
+  const totalPaginas = Math.max(Math.ceil(lojasFiltradas.length / PAGINA_TAMANHO), 1);
+  const lojasPagina = lojasFiltradas.slice(
+    (pagina - 1) * PAGINA_TAMANHO,
+    pagina * PAGINA_TAMANHO
+  );
+
+  // Nova pesquisa ou filtro aplicado → volta automaticamente para a 1ª página.
+  // Usa queueMicrotask para evitar "setState synchronously within an effect" (lint).
+  useEffect(() => {
+    queueMicrotask(() => setPagina(1));
+  }, [busca, local, categoria]);
+
+  // Evita página fora do intervalo quando a lista encolhe (dados carregados
+  // ou filtro mais restritivo) — garante que nada seja omitido.
+  useEffect(() => {
+    if (pagina > totalPaginas) queueMicrotask(() => setPagina(totalPaginas));
+  }, [pagina, totalPaginas]);
+
+  // Navega para a página e rola até o topo da listagem.
+  function irParaPagina(n: number) {
+    const alvo = Math.min(Math.max(n, 1), totalPaginas);
+    if (alvo === pagina) return;
+    setPagina(alvo);
+    document
+      .getElementById("mercados")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   const melhoresAvaliados = useMemo(
     () =>
       [...stores]
@@ -460,7 +507,7 @@ const lojasFiltradas = useMemo(() => {
 
   function abrirMercado(slug: string) {
     registrarVisita(slug);
-    navigate(`/vitrine/${slug}`);
+    navigate(`/${slug}`);
   }
 
   function irParaMercado(slug: string) {
@@ -580,7 +627,18 @@ const lojasFiltradas = useMemo(() => {
                 }}
                 placeholder="Buscar mercados e produtos"
                 aria-label="Buscar mercados e produtos"
+                aria-busy={buscandoProdutos}
               />
+              {buscandoProdutos && (
+                <span className="search-loading" aria-label="Buscando produtos" aria-live="polite">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                    <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1">
+                      <animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite" />
+                    </path>
+                  </svg>
+                </span>
+              )}
 
               {dropdownProdutos && (buscandoProdutos || produtosBusca.length > 0) && (
                 <div className="search-dd" role="listbox" aria-label="Sugestões de produtos">
@@ -599,7 +657,7 @@ const lojasFiltradas = useMemo(() => {
                           setDropdownProdutos(false);
                           registrarVisita(p.slug);
                           navigate(
-                            `/vitrine/${p.slug}/produto/${p.id_categoria}/${p.id_produto}`
+                            `/${p.slug}/produto/${p.categoriaSlug}/${p.produtoSlug}`
                           );
                         }}
                       >
@@ -741,20 +799,40 @@ const lojasFiltradas = useMemo(() => {
             </aside>
           </div>
 
-          <div className="stats">
-            <Stat
-              value={totalMercados.toLocaleString("pt-BR")}
-              label="mercados parceiros"
-            />
-            <Stat
-              value={totalPedidos.toLocaleString("pt-BR")}
-              label="pedidos entregues"
-            />
-            <Stat
-              value={formatrarNota(notaMedia)}
-              label="avaliação média"
-            />
-          </div>
+          {!statsCarregadas ? (
+            <div className="stats skeleton" aria-hidden="true">
+              <StatSkeleton />
+              <StatSkeleton />
+              <StatSkeleton />
+            </div>
+          ) : statsErro ? (
+            <div className="stats" role="status" aria-live="polite">
+              <Stat value="—" label="mercados parceiros" />
+              <Stat value="—" label="pedidos entregues" />
+              <Stat value="—" label="avaliação média" />
+            </div>
+          ) : (totalMercados > 0 || totalPedidos > 0 || notaMedia > 0) ? (
+            <div className="stats">
+              {totalMercados > 0 && (
+                <Stat
+                  value={totalMercados.toLocaleString("pt-BR")}
+                  label="mercados parceiros"
+                />
+              )}
+              {totalPedidos > 0 && (
+                <Stat
+                  value={totalPedidos.toLocaleString("pt-BR")}
+                  label="pedidos entregues"
+                />
+              )}
+              {notaMedia > 0 && (
+                <Stat
+                  value={formatrarNota(notaMedia)}
+                  label="avaliação média"
+                />
+              )}
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -839,8 +917,9 @@ const lojasFiltradas = useMemo(() => {
               </button>
             </div>
           ) : (
+            <>
             <section className="stores">
-              {lojasFiltradas.map((store) => (
+              {lojasPagina.map((store) => (
                 <article className="store-card" key={store.id_mercado}>
                   <div className="store-cover-wrap">
                     <button
@@ -971,6 +1050,44 @@ const lojasFiltradas = useMemo(() => {
                 </button>
               )}
             </section>
+
+            {totalPaginas > 1 && (
+              <nav className="paginacao" aria-label="Paginação de mercados">
+                <button
+                  type="button"
+                  className="paginacao-btn"
+                  disabled={pagina <= 1}
+                  onClick={() => irParaPagina(pagina - 1)}
+                >
+                  ‹ Anterior
+                </button>
+
+                <span className="paginacao-numeros">
+                  {Array.from({ length: totalPaginas }, (_, i) => i + 1).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`paginacao-num${n === pagina ? " ativo" : ""}`}
+                      aria-current={n === pagina ? "page" : undefined}
+                      aria-label={`Página ${n}`}
+                      onClick={() => irParaPagina(n)}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </span>
+
+                <button
+                  type="button"
+                  className="paginacao-btn"
+                  disabled={pagina >= totalPaginas}
+                  onClick={() => irParaPagina(pagina + 1)}
+                >
+                  Próximo ›
+                </button>
+              </nav>
+            )}
+            </>
           )}
 
           {!carregando && !filtrosAtivos && melhoresAvaliados.length > 0 && (
@@ -1120,9 +1237,10 @@ const lojasFiltradas = useMemo(() => {
 }
 
 function LinhaHorario({ store, agora }: { store: Store; agora: Date }) {
-  const texto = horarioDeHoje(parseHorario(store.horario), agora);
+  const horario = parseHorario(store.horario);
+  const texto = horarioDeHoje(horario, agora);
   if (!texto) return null;
-  const fechado = texto.startsWith("Fechado");
+  const fechado = texto.startsWith("Fechado") || estaAberto(horario, agora) === false;
   return (
     <p className={`store-horario ${fechado ? "off" : ""}`}>
       {fechado ? <IconX size={13} /> : <IconClock size={13} />} {texto}
@@ -1209,6 +1327,15 @@ function Stat({ value, label }: { value: string; label: string }) {
     <div className="stat">
       <strong>{value}</strong>
       <span>{label}</span>
+    </div>
+  );
+}
+
+function StatSkeleton() {
+  return (
+    <div className="stat skeleton" aria-hidden="true">
+      <div className="sk sk-line" style={{ width: "40px", height: "24px", margin: "0 auto 4px" }} />
+      <div className="sk sk-line" style={{ width: "70px", height: "14px", margin: "0 auto" }} />
     </div>
   );
 }

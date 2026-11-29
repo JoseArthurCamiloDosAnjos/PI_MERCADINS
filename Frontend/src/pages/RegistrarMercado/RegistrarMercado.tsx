@@ -142,17 +142,20 @@ export default function RegistrarMercado() {
     return () => window.removeEventListener('storage', atualizarPlano);
   }, []);
 
+  // Só os códigos comerciais são aceitos pelo checkout. Qualquer valor
+  // diferente (armazenamento corrompido/antigo) NÃO cai silenciosamente no
+  // plano "basico": o usuário volta para a escolha de planos.
+  const planoId = ['basico', 'profissional'].includes(planoSelecionado?.id ?? '')
+    ? planoSelecionado!.id!
+    : null;
+
   // Sem plano escolhido não há o que cobrar: volta para a seleção de planos
   // em vez de usar silenciosamente o plano padrão (basico → R$ 79).
   useEffect(() => {
-    if (!aguardandoPagamento && !planoSelecionado) {
+    if (!aguardandoPagamento && (!planoSelecionado || !planoId)) {
       navigate('/planos', { replace: true });
     }
-  }, [aguardandoPagamento, planoSelecionado, navigate]);
-
-  const planoId = ['basico', 'profissional', 'personalizado'].includes(planoSelecionado?.id ?? '')
-    ? planoSelecionado!.id!
-    : 'basico';
+  }, [aguardandoPagamento, planoSelecionado, planoId, navigate]);
 
   const [form, setForm] = useState<Form>({
     nome: '', email: '', telefone: '', cnpj: '', descricao: '',
@@ -287,6 +290,14 @@ export default function RegistrarMercado() {
   }
 
   async function criarCheckout() {
+    // Sem plano válido não há o que cobrar: não envia "basico" por engano —
+    // volta para a escolha de planos (defesa extra do efeito acima).
+    if (!planoId) {
+      showToast('erro', 'Plano não identificado. Escolha um plano para continuar.');
+      navigate('/planos');
+      return;
+    }
+
     // Abre a aba em branco JÁ NO CLIQUE (antes de qualquer await) para não
     // ser bloqueada pelo popup blocker; ela só navega quando o Asaas devolver
     // a URL. Em caso de falha, a aba em branco é fechada.

@@ -697,6 +697,89 @@ button {
   color: white;
 }
 
+/* ── Paginação da listagem de mercados ─────────────────────────────────── */
+.paginacao {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 32px;
+}
+
+.paginacao-btn {
+  padding: 9px 16px;
+  border: 1px solid #d8dee8;
+  border-radius: 20px;
+  background: white;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.paginacao-btn:hover:not(:disabled) {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: white;
+}
+
+.paginacao-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.paginacao-numeros {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.paginacao-num {
+  min-width: 38px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid #d8dee8;
+  border-radius: 20px;
+  background: white;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.paginacao-num:hover {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: white;
+}
+
+.paginacao-num.ativo {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: white;
+}
+
+@media (max-width: 600px) {
+  .paginacao {
+    gap: 6px;
+    margin-top: 24px;
+  }
+
+  .paginacao-btn {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+
+  .paginacao-num {
+    min-width: 34px;
+    height: 34px;
+    font-size: 12px;
+  }
+}
+
 .stores {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));

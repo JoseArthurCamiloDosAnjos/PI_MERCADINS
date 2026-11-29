@@ -158,6 +158,9 @@ export default function Mercadins() {
   const [busca, setBusca] = useState("");
   const [local, setLocal] = useState("");
   const [categoria, setCategoria] = useState("Todos");
+  // Paginação da listagem "Mercados em destaque": máximo 8 por página.
+  const PAGINA_TAMANHO = 8;
+  const [pagina, setPagina] = useState(1);
   const [produtosBusca, setProdutosBusca] = useState<ProdutoBusca[]>([]);
   const [buscandoProdutos, setBuscandoProdutos] = useState(false);
   const [dropdownProdutos, setDropdownProdutos] = useState(false);
@@ -392,6 +395,33 @@ const lojasFiltradas = useMemo(() => {
   }, [stores]);
 
   const filtrosAtivos = busca.trim() !== "" || local.trim() !== "" || categoria !== "Todos";
+
+  const totalPaginas = Math.max(Math.ceil(lojasFiltradas.length / PAGINA_TAMANHO), 1);
+  const lojasPagina = lojasFiltradas.slice(
+    (pagina - 1) * PAGINA_TAMANHO,
+    pagina * PAGINA_TAMANHO
+  );
+
+  // Nova pesquisa ou filtro aplicado → volta automaticamente para a 1ª página.
+  useEffect(() => {
+    setPagina(1);
+  }, [busca, local, categoria]);
+
+  // Evita página fora do intervalo quando a lista encolhe (dados carregados
+  // ou filtro mais restritivo) — garante que nada seja omitido.
+  useEffect(() => {
+    if (pagina > totalPaginas) setPagina(totalPaginas);
+  }, [pagina, totalPaginas]);
+
+  // Navega para a página e rola até o topo da listagem.
+  function irParaPagina(n: number) {
+    const alvo = Math.min(Math.max(n, 1), totalPaginas);
+    if (alvo === pagina) return;
+    setPagina(alvo);
+    document
+      .getElementById("mercados")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   const melhoresAvaliados = useMemo(
     () =>
@@ -886,8 +916,9 @@ const lojasFiltradas = useMemo(() => {
               </button>
             </div>
           ) : (
+            <>
             <section className="stores">
-              {lojasFiltradas.map((store) => (
+              {lojasPagina.map((store) => (
                 <article className="store-card" key={store.id_mercado}>
                   <div className="store-cover-wrap">
                     <button
@@ -1018,6 +1049,44 @@ const lojasFiltradas = useMemo(() => {
                 </button>
               )}
             </section>
+
+            {totalPaginas > 1 && (
+              <nav className="paginacao" aria-label="Paginação de mercados">
+                <button
+                  type="button"
+                  className="paginacao-btn"
+                  disabled={pagina <= 1}
+                  onClick={() => irParaPagina(pagina - 1)}
+                >
+                  ‹ Anterior
+                </button>
+
+                <span className="paginacao-numeros">
+                  {Array.from({ length: totalPaginas }, (_, i) => i + 1).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`paginacao-num${n === pagina ? " ativo" : ""}`}
+                      aria-current={n === pagina ? "page" : undefined}
+                      aria-label={`Página ${n}`}
+                      onClick={() => irParaPagina(n)}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </span>
+
+                <button
+                  type="button"
+                  className="paginacao-btn"
+                  disabled={pagina >= totalPaginas}
+                  onClick={() => irParaPagina(pagina + 1)}
+                >
+                  Próximo ›
+                </button>
+              </nav>
+            )}
+            </>
           )}
 
           {!carregando && !filtrosAtivos && melhoresAvaliados.length > 0 && (

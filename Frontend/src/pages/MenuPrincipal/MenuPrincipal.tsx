@@ -6,6 +6,7 @@ import { api } from "../../services/api";
 import ProfileMenu from "../../components/ProfileMenu";
 import Imagem from "../../components/Imagem";
 import SiteFooter from "../../components/SiteFooter/SiteFooter";
+import MenuMobile from "./MenuMobile";
 import {
   IconMapPin,
   IconTarget,
@@ -540,6 +541,7 @@ const lojasFiltradas = useMemo(() => {
             >
               <img src={logo} alt="Mercadins" className="mp-logo-img" />
             </a>
+            <MenuMobile/>
 
             <ul
               className={`nav-links${menuAberto ? " nav-links--aberto" : ""}`}

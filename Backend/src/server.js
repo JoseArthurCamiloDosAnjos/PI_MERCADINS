@@ -272,6 +272,8 @@ app.listen(PORT, () => {
     }
   })
 })
+      
+
 
 // ── Vigência das assinaturas ──────────────────────────────────────────────────
 async function checarVigencia() {
